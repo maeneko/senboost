@@ -152,14 +152,11 @@
   --motion-fast: 150ms;
   --motion-base: 200ms;
 
-  /* Power capsule: fill = spring out of the button, drain = accelerates away,
-     idle wave = one wavelength per run duration, linear and endless. */
+  /* Power capsule: the fill spring and the running wave live in the component
+     (they are rebuilt per frame in requestAnimationFrame); only the colour
+     hand-off is CSS. */
   --power-color-duration: 180ms;
-  --power-fill-duration: 550ms;
-  --power-fill-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --power-drain-duration: 420ms;
-  --power-drain-ease: cubic-bezier(0.45, 0, 0.9, 0.35);
-  --power-run-duration: 1600ms;
+  --power-ink-delay: 40ms;
 
   /* ── Elevation ── */
   --elevation-1: 0 1px 2px var(--shadow), 0 1px 3px 1px var(--shadow);

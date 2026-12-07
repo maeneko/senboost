@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './power-button.css'
 
 export type PowerButtonState = 'off' | 'starting' | 'on' | 'stopping' | 'error'
@@ -13,56 +13,195 @@ export interface PowerButtonProps {
   label: string
 }
 
-/* ── Wave geometry (M3 Expressive wavy indicator) ──
-   Wavelength, amplitude and stroke match Chumpy. The same numbers go into CSS
-   custom properties below, so the SVG and the shift distance cannot drift. */
+/* ── Wave geometry (matches Chumpy) ── */
 const WAVE_LENGTH = 28
 const WAVE_AMPLITUDE = 5
 const LINE_WIDTH = 6
 const TRACK_GAP = 4
-const CANVAS_HEIGHT = LINE_WIDTH + WAVE_AMPLITUDE * 2 + 2 // 20: stroke plus antialiasing room
-const WAVE_SPAN = 3000 // longer than any sane window width
+const CAP = LINE_WIDTH / 2 // round cap reaches half a stroke past the last point
+const CANVAS_HEIGHT = LINE_WIDTH + WAVE_AMPLITUDE * 2 + 2 // 20px: stroke plus antialiasing room
+const MID = CANVAS_HEIGHT / 2
 
-/**
- * One continuous sine in pixel coordinates (1 unit = 1px), so the wave never
- * stretches with the window. Cubic segments per quarter period follow the
- * derivative of the sine, which keeps the curve smooth and makes a shift by
- * exactly one wavelength loop seamlessly.
- */
-function buildWavePath(span: number, height: number): string {
-  const mid = height / 2
-  const quarter = WAVE_LENGTH / 4
-  const k = (2 * Math.PI) / WAVE_LENGTH
-  const y = (x: number) => mid - WAVE_AMPLITUDE * Math.sin(k * x)
-  const slope = (x: number) => -WAVE_AMPLITUDE * k * Math.cos(k * x)
-  const n = (value: number) => Number(value.toFixed(2))
+/* ── Fill spring (Chumpy: damping ratio 0.8, stiffness 380, mass 1) ── */
+const SPRING_STIFFNESS = 380
+const SPRING_COEFF = 2 * 0.8 * Math.sqrt(SPRING_STIFFNESS)
+const SPRING_STEP = 1 / 240 // fixed substep, the integrator stays stable at any frame rate
 
-  const segments = Math.ceil(span / quarter)
-  let path = `M0 ${n(y(0))}`
-  for (let index = 0; index < segments; index += 1) {
-    const x0 = index * quarter
-    const x1 = x0 + quarter
-    const c1x = x0 + quarter / 3
-    const c1y = y(x0) + (slope(x0) * quarter) / 3
-    const c2x = x1 - quarter / 3
-    const c2y = y(x1) - (slope(x1) * quarter) / 3
-    path += `C${n(c1x)} ${n(c1y)} ${n(c2x)} ${n(c2y)} ${n(x1)} ${n(y(x1))}`
-  }
-  return path
+/* ── Running wave: one wavelength per run ── */
+const RUN_DURATION = 1600 // ms
+
+const FILL_TARGET: Record<PowerButtonState, number> = {
+  off: 0,
+  starting: 1,
+  on: 1,
+  stopping: 0,
+  error: 0,
 }
 
-const WAVE_PATH = buildWavePath(WAVE_SPAN, CANVAS_HEIGHT)
+/* The wave leaves to the right (and the track opens from the left) whenever the
+   fill drops: stopping, and the idle states in case we land there mid-way. */
+const DRAINS: Record<PowerButtonState, boolean> = {
+  off: true,
+  starting: false,
+  on: false,
+  stopping: true,
+  error: true,
+}
 
-const GEOMETRY = {
-  '--pb-length': `${WAVE_LENGTH}px`,
-  '--pb-gap': `${TRACK_GAP}px`,
-  '--pb-line': `${LINE_WIDTH}px`,
-  '--pb-canvas': `${CANVAS_HEIGHT}px`,
-} as CSSProperties
+interface Frame {
+  wave: string
+  track: string
+}
+
+const r = (value: number) => Math.round(value * 100) / 100
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
+/* Collapses the 4px gap while the wave is shorter than it: without this the
+   track would jump a stroke width at the first and last frame of the run. */
+const gapRamp = (length: number) => clamp01(length / (TRACK_GAP + LINE_WIDTH))
+
+/**
+ * Sine between two x positions, rebuilt every frame. Cubics go in quarter-period
+ * steps and use the analytic derivative at both ends, so the curve is smooth and
+ * the last point sits exactly on the fill edge — that point is what the round cap
+ * turns into the rounded front.
+ */
+function wavePath(from: number, to: number, phase: number): string {
+  const k = (Math.PI * 2) / WAVE_LENGTH
+  // +phase, not −phase: the crests travel left, as in Chumpy. With the opposite
+  // sign the whole pattern runs right, against the fill direction.
+  const y = (x: number) => MID - WAVE_AMPLITUDE * Math.sin(k * x + phase)
+  const slope = (x: number) => -WAVE_AMPLITUDE * k * Math.cos(k * x + phase)
+  const step = WAVE_LENGTH / 4
+
+  let d = `M${r(from)} ${r(y(from))}`
+  let x = from
+  while (x < to - 0.01) {
+    const next = Math.min(x + step, to)
+    const h = next - x
+    d += `C${r(x + h / 3)} ${r(y(x) + (slope(x) * h) / 3)}` +
+      ` ${r(next - h / 3)} ${r(y(next) - (slope(next) * h) / 3)}` +
+      ` ${r(next)} ${r(y(next))}`
+    x = next
+  }
+  return d
+}
+
+function buildFrame(width: number, fill: number, phase: number, draining: boolean): Frame {
+  const usable = Math.max(CAP, width - CAP)
+  const gap = TRACK_GAP + LINE_WIDTH
+
+  let waveFrom: number
+  let waveTo: number
+  let trackFrom: number
+  let trackTo: number
+
+  if (draining) {
+    // Wave leaves to the right: its left edge is the front, the track follows.
+    waveFrom = Math.min((1 - fill) * width, usable)
+    waveTo = usable
+    trackFrom = CAP
+    trackTo = Math.min(usable, waveFrom - gap * gapRamp(usable - waveFrom))
+  } else {
+    // Wave pours in from the left: its right edge is the front, the track waits.
+    waveFrom = 0
+    waveTo = Math.min(fill * width, usable)
+    trackFrom = Math.max(CAP, waveTo + gap * gapRamp(waveTo))
+    trackTo = usable
+  }
+
+  return {
+    wave: waveTo - waveFrom > 0.5 ? wavePath(waveFrom, waveTo, phase) : '',
+    track: trackTo - trackFrom > 0.5 ? `M${r(trackFrom)} ${MID}L${r(trackTo)} ${MID}` : '',
+  }
+}
 
 export function PowerButton({ state, disabled = false, onClick, label }: PowerButtonProps) {
+  const canvasRef = useRef<HTMLSpanElement | null>(null)
+  const waveRef = useRef<SVGPathElement | null>(null)
+  const trackRef = useRef<SVGPathElement | null>(null)
+  const fillRef = useRef(0)
+  const velocityRef = useRef(0)
+  const phaseRef = useRef(0)
+  const [width, setWidth] = useState(0)
+  const [reduced, setReduced] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  )
+
   const pressed = state === 'on' || state === 'starting'
   const transitional = state === 'starting' || state === 'stopping'
+
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const measure = () => setWidth(canvas.getBoundingClientRect().width)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => setReduced(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    if (width <= 0) return
+
+    const target = FILL_TARGET[state]
+    const draining = DRAINS[state]
+    const paint = (fill: number, phase: number) => {
+      const frame = buildFrame(width, fill, phase, draining)
+      waveRef.current?.setAttribute('d', frame.wave)
+      trackRef.current?.setAttribute('d', frame.track)
+    }
+
+    // Reduced motion: no loop at all — the wave stands still at full width.
+    if (reduced) {
+      fillRef.current = target
+      velocityRef.current = 0
+      paint(target, 0)
+      return
+    }
+
+    let frame = 0
+    let last = performance.now()
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000))
+      last = now
+
+      let value = fillRef.current
+      let velocity = velocityRef.current
+      let remaining = dt
+      while (remaining > 1e-6) {
+        const h = Math.min(SPRING_STEP, remaining)
+        velocity += (SPRING_STIFFNESS * (target - value) - SPRING_COEFF * velocity) * h
+        value += velocity * h
+        remaining -= h
+      }
+      if (Math.abs(target - value) < 0.0005 && Math.abs(velocity) < 0.02) {
+        value = target
+        velocity = 0
+      } else if (value < 0 || value > 1) {
+        value = clamp01(value)
+        velocity = 0
+      }
+      fillRef.current = value
+      velocityRef.current = velocity
+
+      phaseRef.current = (phaseRef.current + ((dt * 1000) / RUN_DURATION) * Math.PI * 2) % (Math.PI * 2)
+      paint(value, phaseRef.current)
+
+      // Keep the loop while the wave runs or the fill is still moving.
+      if (target === 1 || value !== target) frame = requestAnimationFrame(tick)
+    }
+
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [state, width, reduced])
 
   return (
     <button
@@ -75,22 +214,30 @@ export function PowerButton({ state, disabled = false, onClick, label }: PowerBu
       title={label}
       disabled={disabled}
       onClick={onClick}
-      style={GEOMETRY}
     >
-      <span className="power-button__canvas" aria-hidden="true">
-        <span className="power-button__track" />
-        <span className="power-button__fill">
-          <svg
-            className="power-button__wave"
-            width={WAVE_SPAN}
-            height={CANVAS_HEIGHT}
-            viewBox={`0 0 ${WAVE_SPAN} ${CANVAS_HEIGHT}`}
-            focusable="false"
-            aria-hidden="true"
-          >
-            <path d={WAVE_PATH} fill="none" strokeWidth={LINE_WIDTH} strokeLinecap="round" />
-          </svg>
-        </span>
+      <span className="power-button__canvas" ref={canvasRef} style={{ height: CANVAS_HEIGHT }} aria-hidden="true">
+        <svg
+          className="power-button__wave"
+          viewBox={`0 0 ${Math.max(1, width)} ${CANVAS_HEIGHT}`}
+          preserveAspectRatio="none"
+          focusable="false"
+          aria-hidden="true"
+        >
+          <path
+            ref={trackRef}
+            className="power-button__track"
+            fill="none"
+            strokeWidth={LINE_WIDTH}
+            strokeLinecap="round"
+          />
+          <path
+            ref={waveRef}
+            className="power-button__wave-line"
+            fill="none"
+            strokeWidth={LINE_WIDTH}
+            strokeLinecap="round"
+          />
+        </svg>
       </span>
     </button>
   )

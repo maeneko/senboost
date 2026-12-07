@@ -180,6 +180,7 @@ export default function HomeScreen() {
 
   return (
     <div className="shell">
+      <div className="titlebar-drag" aria-hidden="true" />
       <header className="app-header">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">

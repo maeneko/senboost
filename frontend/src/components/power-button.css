@@ -1,29 +1,11 @@
 /*
  * PowerButton — capsule with a wavy indicator (M3 Expressive, as in Chumpy).
  *
- * Layers, bottom to top:
- *   .power-button__track  flat line in the content colour at 30%
- *   .power-button__fill   the same line as a running wave, clipped to the fill
- *
- * The fill is driven by two registered custom properties so clip-path is
- * recomputed every frame and the track never lags behind the wave:
- *   --pb-grow    wave poured in from the left (0% empty, 100% full width)
- *   --pb-shrink  wave leaving to the right (0% full width, 100% past the edge)
- * Only they animate; clip-path itself is derived and has no transition of its
- * own, because a clip-path transition cannot keep the 4px gap in sync.
+ * The indicator is one SVG with two paths: a flat track and the wave. The
+ * component rebuilds both paths in requestAnimationFrame (the fill spring and
+ * the running phase live there), so the wave front is a real round stroke cap
+ * instead of a clipped edge. This file only owns colour, shape and states.
  */
-
-@property --pb-grow {
-  syntax: '<percentage>';
-  inherits: true;
-  initial-value: 0%;
-}
-
-@property --pb-shrink {
-  syntax: '<percentage>';
-  inherits: true;
-  initial-value: 0%;
-}
 
 .power-button {
   /* Defaults are the idle (off) look. */
@@ -31,13 +13,6 @@
   --pb-fg: var(--power-content);
   --pb-track: var(--power-track);
   --pb-wave: var(--power-content);
-  --pb-grow: 0%;
-  --pb-shrink: 0%;
-  /* Geometry comes from the component: it builds the same wave in SVG. */
-  --pb-length: 28px;
-  --pb-gap: 4px;
-  --pb-line: 6px;
-  --pb-canvas: 20px;
 
   position: relative;
   display: flex;
@@ -55,7 +30,7 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
-  transition-property: background-color;
+  transition-property: background-color, color;
   transition-duration: var(--power-color-duration);
   transition-timing-function: var(--ease-standard);
 }
@@ -68,11 +43,6 @@
   --pb-fg: var(--power-content);
   --pb-track: var(--power-track);
   --pb-wave: var(--power-content);
-  --pb-grow: 0%;
-  --pb-shrink: 0%;
-  transition-property: background-color, color, --pb-grow, --pb-shrink;
-  transition-duration: var(--power-color-duration), var(--power-color-duration), 0ms, 0ms;
-  transition-timing-function: var(--ease-standard), var(--ease-standard), linear, linear;
 }
 
 .power-button[data-state='starting'],
@@ -81,27 +51,17 @@
   --pb-fg: var(--power-on-content);
   --pb-track: var(--power-on-track);
   --pb-wave: var(--power-on-content);
-  --pb-grow: 100%;
-  --pb-shrink: 0%;
-  transition-property: background-color, color, --pb-grow, --pb-shrink;
-  transition-duration: var(--power-color-duration), var(--power-color-duration),
-    var(--power-fill-duration), 0ms;
-  transition-timing-function: var(--ease-standard), var(--ease-standard),
-    var(--power-fill-ease), linear;
 }
 
+/* The wave leaves in the "on" colours and the capsule settles into the tonal
+   colour afterwards (see the off rule). Cross-fading container and ink at the
+   same time would put both on the same mid-tone and the wave would vanish for
+   a few frames — exactly when it covers the whole capsule. */
 .power-button[data-state='stopping'] {
-  --pb-bg: var(--power-container);
-  --pb-fg: var(--power-content);
-  --pb-track: var(--power-track);
-  --pb-wave: var(--power-content);
-  --pb-grow: 100%;
-  --pb-shrink: 100%;
-  transition-property: background-color, color, --pb-grow, --pb-shrink;
-  transition-duration: var(--power-color-duration), var(--power-color-duration), 0ms,
-    var(--power-drain-duration);
-  transition-timing-function: var(--ease-standard), var(--ease-standard), linear,
-    var(--power-drain-ease);
+  --pb-bg: var(--power-on-container);
+  --pb-fg: var(--power-on-content);
+  --pb-track: var(--power-on-track);
+  --pb-wave: var(--power-on-content);
 }
 
 /* ── Indicator ── */
@@ -110,68 +70,30 @@
   position: relative;
   display: block;
   width: 100%;
-  height: var(--pb-canvas);
+  height: 20px; /* overridden inline from CANVAS_HEIGHT */
   overflow: hidden;
-}
-
-.power-button__track {
-  position: absolute;
-  top: calc(50% - var(--pb-line) / 2);
-  right: 0;
-  left: 0;
-  height: var(--pb-line);
-  border-radius: var(--shape-full);
-  background: var(--pb-track);
-  clip-path: inset(0 0 0 calc(var(--pb-grow) + var(--pb-gap)));
-  transition: background-color var(--power-color-duration) var(--ease-standard);
-}
-
-.power-button[data-state='off'] .power-button__track,
-.power-button[data-state='error'] .power-button__track {
-  clip-path: none;
-}
-
-/* Backwards run: the track opens from the left, trailing the wave by the gap. */
-.power-button[data-state='stopping'] .power-button__track {
-  clip-path: inset(0 calc(100% - var(--pb-shrink) + var(--pb-gap)) 0 0);
-}
-
-.power-button__fill {
-  position: absolute;
-  inset: 0;
-  clip-path: inset(0 calc(100% - var(--pb-grow)) 0 0);
-}
-
-.power-button[data-state='stopping'] .power-button__fill {
-  clip-path: inset(0 0 0 var(--pb-shrink));
 }
 
 .power-button__wave {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.power-button__track {
+  stroke: var(--pb-track);
+  /* Ink is stepped, not cross-faded: the container and its content invert at the
+     same time, so a fade would put both on the same mid-tone and the wave would
+     disappear for a few frames. The step lands after the container has moved
+     past the crossing point and keeps the contrast above 3:1 on every frame. */
+  transition: stroke 0s linear var(--power-ink-delay);
+}
+
+.power-button__wave-line {
   stroke: var(--pb-wave);
-  transition: stroke var(--power-color-duration) var(--ease-standard);
-  will-change: transform;
-}
-
-@keyframes power-wave-run {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    /* Exactly one wavelength to the left, as in Chumpy: the pattern repeats, so
-       the loop has no seam. Moving left (not right) also keeps the path's start
-       edge outside the canvas — the wave never detaches from the left border. */
-    transform: translate3d(calc(-1 * var(--pb-length)), 0, 0);
-  }
-}
-
-.power-button[data-state='starting'] .power-button__wave,
-.power-button[data-state='on'] .power-button__wave,
-.power-button[data-state='stopping'] .power-button__wave {
-  animation: power-wave-run var(--power-run-duration) linear infinite;
+  transition: stroke 0s linear var(--power-ink-delay);
 }
 
 /* ── State layer, focus, disabled ── */
@@ -226,12 +148,5 @@
 @media (prefers-reduced-motion: reduce) {
   .power-button {
     --power-color-duration: 1ms;
-    --power-fill-duration: 1ms;
-    --power-drain-duration: 1ms;
-  }
-
-  /* No running wave: the on state shows a static wave across the full width. */
-  .power-button__wave {
-    animation: none;
   }
 }

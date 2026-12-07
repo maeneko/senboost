@@ -34,11 +34,30 @@ a:hover {
   text-decoration: underline;
 }
 
+/* ── Platform chrome ── */
+
+:root[data-platform='mac'] {
+  /* macOS: hidden-inset title bar, the traffic lights float over the page. */
+  --titlebar-inset: 42px;
+}
+
+/* Drag handle for the title bar strip. Wails v3 moves a window by any element
+   that asks for it, so the empty strip above the header is the handle. On
+   Windows and Linux the inset is 0 and the strip has no height. */
+.titlebar-drag {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: var(--titlebar-inset, 0px);
+  z-index: 2;
+  --wails-draggable: drag;
+}
+
 .shell {
   min-height: 100%;
   display: flex;
   flex-direction: column;
   padding: var(--space-6);
+  padding-top: calc(var(--titlebar-inset, 0px) + var(--space-6));
   gap: var(--space-5);
   background: var(--surface);
 }
@@ -439,6 +458,7 @@ a:hover {
   flex-direction: column;
   gap: var(--space-5);
   padding: var(--space-6);
+  padding-top: calc(var(--titlebar-inset, 0px) + var(--space-6));
 }
 
 .setup-hero {
