@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ func TestClientLifecycleOverUnixSocket(t *testing.T) {
 	t.Setenv("SENBOOST_NO_SPAWN", "1")
 
 	addr := filepath.Join("/tmp", fmt.Sprintf("senboost-test-%d.sock", time.Now().UnixNano()))
+	if runtime.GOOS == "windows" {
+		addr = fmt.Sprintf(`\\.\pipe\senboost-test-%d`, time.Now().UnixNano())
+	}
 	_ = os.Remove(addr)
 	defer os.Remove(addr)
 
