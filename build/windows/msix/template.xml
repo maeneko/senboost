@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MsixPackagingToolTemplate
+    xmlns="http://schemas.microsoft.com/msix/packaging/msixpackagingtool/template/2022">
+    <Settings
+        AllowTelemetry="false"
+        ApplyACLsToPackageFiles="true"
+        GenerateCommandLineFile="true"
+        AllowPromptForPassword="false">
+    </Settings>
+    <Installer
+        Path="senboost"
+        Arguments=""
+        InstallLocation="C:\Program Files\Sen\SenBoost">
+    </Installer>
+    <PackageInformation
+        PackageName="SenBoost"
+        PackageDisplayName="SenBoost"
+        PublisherName="CN=Sen"
+        PublisherDisplayName="Sen"
+        Version="0.1.0.0"
+        PackageDescription="Cross-platform zapret wrapper">
+        <Capabilities>
+            <Capability Name="runFullTrust" />
+            
+        </Capabilities>
+        <Applications>
+            <Application
+                Id="com.senboost.app"
+                Description="Cross-platform zapret wrapper"
+                DisplayName="SenBoost"
+                ExecutableName="senboost"
+                EntryPoint="Windows.FullTrustApplication">
+                
+            </Application>
+        </Applications>
+        <Resources>
+            <Resource Language="en-us" />
+        </Resources>
+        <Dependencies>
+            <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" />
+        </Dependencies>
+        <Properties>
+            <Framework>false</Framework>
+            <DisplayName>SenBoost</DisplayName>
+            <PublisherDisplayName>Sen</PublisherDisplayName>
+            <Description>Cross-platform zapret wrapper</Description>
+            <Logo>Assets\AppIcon.png</Logo>
+        </Properties>
+    </PackageInformation>
+    <SaveLocation PackagePath="senboost.msix" />
+    <PackageIntegrity>
+        <CertificatePath></CertificatePath>
+    </PackageIntegrity>
+</MsixPackagingToolTemplate>

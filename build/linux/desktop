@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=SenBoost
+Comment=Cross-platform zapret wrapper
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/senboost %u
+Terminal=false
+Type=Application
+Icon=senboost
+Categories=Utility;
+StartupWMClass=senboost
+
+ 
