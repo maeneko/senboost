@@ -60,6 +60,27 @@ SENBOOST_STATE_DIR=/tmp/senboost ./bin/senboost-helper --smoke --cycle
 `SENBOOST_STATE_DIR` и `SENBOOST_HELPER_SOCKET` переопределяют state и адрес
 сокета; `SENBOOST_INSTALL_TARGET` — каталог установки для setup.
 
+## Проверки (для CI и упаковки)
+
+```sh
+cd frontend && npm install && cd ..
+~/go/bin/wails3 generate bindings            # для TS-фронтенда build сам зовёт -ts -i
+PATH="$HOME/go/bin:$PATH" ~/go/bin/wails3 build
+go test ./...
+bash scripts/check-layers.sh
+go build -o bin/senboost-helper ./cmd/senboost-helper
+SENBOOST_STATE_DIR=/tmp/senboost-smoke bin/senboost-helper serve --engine=fake &
+SENBOOST_STATE_DIR=/tmp/senboost-smoke bin/senboost-helper --smoke
+```
+
+Linux: `go test -tags gtk3 ./...` (иначе Wails собирает gtk4), плюс
+`libgtk-3-dev libwebkit2gtk-4.1-dev`. Кросс-сборка без cgo:
+
+```sh
+GOOS=windows CGO_ENABLED=0 go build ./cmd/senboost-helper ./internal/contract ./internal/helper/... ./internal/appdir
+GOOS=linux   CGO_ENABLED=0 go build ./cmd/senboost-helper ./internal/contract ./internal/helper/... ./internal/appdir
+```
+
 ## Ограничения этапа 0
 
 - Движок только фиктивный; процессов winws/nfqws/utunws нет.
