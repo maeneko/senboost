@@ -1,0 +1,86 @@
+// Package appdir resolves the shared on-disk locations used by the GUI and the
+// helper. Both processes must agree on the state directory, the helper socket
+// and the socket address, so the logic lives in one dependency-free package.
+package appdir
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+// EnvStateDir overrides the state directory. It is the development escape
+// hatch used by tests, scripts and CI.
+const EnvStateDir = "SENBOOST_STATE_DIR"
+
+// EnvSocket overrides the helper socket / pipe address.
+const EnvSocket = "SENBOOST_HELPER_SOCKET"
+
+// StateDir returns the helper state directory:
+//
+//	macOS:   ~/Library/Application Support/SenBoost
+//	Windows: %ProgramData%\SenBoost
+//	Linux:   /var/lib/senboost for root, $XDG_DATA_HOME/senboost otherwise
+//
+// SENBOOST_STATE_DIR always wins.
+func StateDir() string {
+	if dir := os.Getenv(EnvStateDir); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "SenBoost")
+	case "windows":
+		if programData := os.Getenv("ProgramData"); programData != "" {
+			return filepath.Join(programData, "SenBoost")
+		}
+		return filepath.Join(home, "AppData", "Local", "SenBoost")
+	default:
+		if os.Geteuid() == 0 {
+			return "/var/lib/senboost"
+		}
+		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+			return filepath.Join(xdg, "senboost")
+		}
+		return filepath.Join(home, ".local", "share", "senboost")
+	}
+}
+
+// UIDir returns the directory holding ui.json. The GUI configuration lives
+// next to the helper state so one override (SENBOOST_STATE_DIR) moves both.
+func UIDir() string {
+	return StateDir()
+}
+
+// ListsDir is the subdirectory containing user list overrides.
+func ListsDir() string {
+	return filepath.Join(StateDir(), "lists")
+}
+
+// EngineConfigPath is the helper's engine.json path.
+func EngineConfigPath() string {
+	return filepath.Join(StateDir(), "engine.json")
+}
+
+// UISettingsPath is the GUI's ui.json path.
+func UISettingsPath() string {
+	return filepath.Join(UIDir(), "ui.json")
+}
+
+// SocketAddress returns the helper socket address: a filesystem socket on
+// unix and a named pipe on Windows. SENBOOST_HELPER_SOCKET wins.
+func SocketAddress() string {
+	if addr := os.Getenv(EnvSocket); addr != "" {
+		return addr
+	}
+	if runtime.GOOS == "windows" {
+		return `\\.\pipe\senboost-helper`
+	}
+	return filepath.Join(StateDir(), "helper.sock")
+}
+
+// EnsureStateDir creates the state directory with user-only permissions.
+func EnsureStateDir() error {
+	return os.MkdirAll(StateDir(), 0o700)
+}
