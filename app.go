@@ -100,7 +100,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 
 	uniqueID := uniqueIDHome
 	url := "/"
-	width, height := 1040, 720
+	width, height := 440, 660
 	title := "SenBoost"
 	resizable := true
 	if opts.setup {
@@ -156,7 +156,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		Width:            width,
 		Height:           height,
 		MinWidth:         360,
-		MinHeight:        520,
+		MinHeight:        560,
 		DisableResize:    !resizable,
 		BackgroundColour: application.NewRGB(250, 246, 240),
 		URL:              url,
