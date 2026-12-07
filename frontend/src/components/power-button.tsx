@@ -103,8 +103,10 @@ function buildFrame(width: number, fill: number, phase: number, draining: boolea
     trackTo = Math.min(usable, waveFrom - gap * gapRamp(usable - waveFrom))
   } else {
     // Wave pours in from the left: its right edge is the front, the track waits.
-    waveFrom = 0
+    // Start half a stroke inside the canvas: a round cap centred on x=0 would
+    // be clipped by the viewBox and read as a flat vertical cut.
     waveTo = Math.min(fill * width, usable)
+    waveFrom = Math.min(CAP, waveTo)
     trackFrom = Math.max(CAP, waveTo + gap * gapRamp(waveTo))
     trackTo = usable
   }
