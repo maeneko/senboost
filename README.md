@@ -1,59 +1,69 @@
-# Welcome to Your New Wails3 Project!
+# SenBoost (Go + Wails v3)
 
-Congratulations on generating your Wails3 application! This README will guide you through the next steps to get your project up and running.
+Кроссплатформенная обёртка над zapret (winws/nfqws/utunws). Этап 0 — «walking
+skeleton»: проверяемая связка GUI ↔ привилегированный helper с фиктивным
+движком (`--engine=fake`). Реальный zapret, подпись и полный дизайн — следующие
+этапы.
 
-## Getting Started
+## Состав
 
-1. Navigate to your project directory in the terminal.
+```
+main.go, app.go                     Wails GUI, окно, трей, single instance
+cmd/senboost-helper                 serve | setup | remove | version | --smoke
+internal/contract                   JSON-lines protocol v1 + UI event payloads
+internal/helper/engine              Engine interface + fake backend
+internal/helper/server              unix socket / named pipe listener + auth
+internal/helper                     dispatcher (commands → engine/config/lists)
+internal/helper/setup               idempotent install stub + JSONL progress
+internal/app/helperclient           reconnecting GUI client (requests + watch)
+internal/app/services               Wails-bound services (Engine/Lists/App/Setup)
+internal/app/{events,tray,elevate}  event bus, tray, platform elevation
+internal/appdir                     shared state/socket paths
+frontend/                           React multi-page UI (home + setup)
+scripts/check-layers.sh             dependency-layer guard
+```
 
-2. To run your application in development mode, use the following command:
+## Протокол
 
-   ```
-   wails3 dev
-   ```
+Одна JSON-строка на запрос/ответ по unix-сокету или named pipe. Команды:
+`hello`, `status`, `up`, `down`, `set-strategy`, `autostart-set`, `lists-get`,
+`lists-put`, `watch`. `watch` держит соединение открытым и присылает события
+`engine:state`, `engine:log`, `lists:changed`. Ошибки: `{ok:false,code,message}`
+с кодами `BAD_REQUEST`, `BUSY`, `NO_SERVICE`, `ENGINE_FAILED`,
+`PROTOCOL_MISMATCH`, `NO_ACCESS`.
 
-   This will start your application and enable hot-reloading for both frontend and backend changes.
+## Локальный запуск
 
-3. To build your application for production, use:
+```sh
+cd frontend && npm install && cd ..
+~/go/bin/wails3 generate bindings -ts
+PATH="$HOME/go/bin:$PATH" ~/go/bin/wails3 build
+go build -o bin/senboost-helper ./cmd/senboost-helper
+```
 
-   ```
-   wails3 build
-   ```
+GUI сам поднимает `bin/senboost-helper serve --engine=fake`, если helper ещё не
+запущен (в dev-режиме). Для отдельной проверки:
 
-   This will create a production-ready executable in the `build` directory.
+```sh
+SENBOOST_STATE_DIR=/tmp/senboost ./bin/senboost-helper serve --engine=fake &
+SENBOOST_STATE_DIR=/tmp/senboost ./bin/senboost-helper --smoke --cycle
+```
 
-## Exploring Wails3 Features
+## Пути
 
-Now that you have your project set up, it's time to explore the features that Wails3 offers:
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| state | `~/Library/Application Support/SenBoost` | `%ProgramData%\SenBoost` | `/var/lib/senboost` (root) |
+| socket | `state/helper.sock` | `\\.\pipe\senboost-helper` | `state/helper.sock` |
+| install target | `/Library/Application Support/SenBoost` | `%ProgramData%\SenBoost` | `/opt/senboost` |
 
-1. **Check out the examples**: The best way to learn is by example. Visit the `examples` directory in the `v3/examples` directory to see various sample applications.
+`SENBOOST_STATE_DIR` и `SENBOOST_HELPER_SOCKET` переопределяют state и адрес
+сокета; `SENBOOST_INSTALL_TARGET` — каталог установки для setup.
 
-2. **Run an example**: To run any of the examples, navigate to the example's directory and use:
+## Ограничения этапа 0
 
-   ```
-   go run .
-   ```
-
-   Note: Some examples may be under development during the alpha phase.
-
-3. **Explore the documentation**: Visit the [Wails3 documentation](https://v3.wails.io/) for in-depth guides and API references.
-
-4. **Join the community**: Have questions or want to share your progress? Join the [Wails Discord](https://discord.gg/JDdSxwjhGf) or visit the [Wails discussions on GitHub](https://github.com/wailsapp/wails/discussions).
-
-## Project Structure
-
-Take a moment to familiarize yourself with your project structure:
-
-- `frontend/`: Contains your frontend code (HTML, CSS, JavaScript/TypeScript)
-- `main.go`: The entry point of your Go backend
-- `app.go`: Define your application structure and methods here
-- `wails.json`: Configuration file for your Wails project
-
-## Next Steps
-
-1. Modify the frontend in the `frontend/` directory to create your desired UI.
-2. Add backend functionality in `main.go`.
-3. Use `wails3 dev` to see your changes in real-time.
-4. When ready, build your application with `wails3 build`.
-
-Happy coding with Wails3! If you encounter any issues or have questions, don't hesitate to consult the documentation or reach out to the Wails community.
+- Движок только фиктивный; процессов winws/nfqws/utunws нет.
+- Setup пишет службу-заглушку; активация launchd/systemd/sc — за env-флагами
+  (`SENBOOST_ENABLE_LAUNCHD`, `SENBOOST_ENABLE_SYSTEMD`,
+  `SENBOOST_ENABLE_SERVICE`) и без подписи не проверяется.
+- Пакетирование `.run`, NSIS SFX и CI — вне этого этапа.

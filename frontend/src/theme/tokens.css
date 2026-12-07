@@ -1,0 +1,208 @@
+/*
+ * SenBoost design tokens.
+ *
+ * Base structure, type/shape/motion scales and the warm cream neutrals come
+ * from the Forgetting MD3 system. The accent roles are orange (MA7 site) with
+ * a purple tertiary kept from the cream/purple palette. The dark scheme is the
+ * "warm charcoal" variant. Components reference roles only — never raw hex.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ── Colour: MD3 roles, orange accent ── */
+  --primary: #8b5000;
+  --on-primary: #ffffff;
+  --primary-container: #ffdcbe;
+  --on-primary-container: #6b3a00;
+  --inverse-primary: #ffb76b;
+
+  --secondary: #645a4a;
+  --on-secondary: #ffffff;
+  --secondary-container: #f6e1c9;
+  --on-secondary-container: #5e3a10;
+
+  --tertiary: #6a45b8;
+  --on-tertiary: #ffffff;
+  --tertiary-container: #ebddff;
+  --on-tertiary-container: #5a2da8;
+
+  --error: #ba1a1a;
+  --on-error: #ffffff;
+  --error-container: #ffdad6;
+  --on-error-container: #410002;
+
+  --surface: #faf6f0;
+  --surface-dim: #e2d9cc;
+  --surface-bright: #fdfaf6;
+  --surface-container-lowest: #ffffff;
+  --surface-container-low: #f5efe6;
+  --surface-container: #f0e8dd;
+  --surface-container-high: #ece2d3;
+  --surface-container-highest: #e4dac9;
+  --on-surface: #3a2e22;
+  --on-surface-muted: #6c5c48;
+  --inverse-surface: #3a2e22;
+  --inverse-on-surface: #fdfaf6;
+
+  --outline: #d8cdbe;
+  --outline-variant: #ece2d3;
+
+  --accent-icon: #d9822b;
+  --danger-text: #ab4535;
+  --danger-outline: #e6c4bc;
+
+  /* ── Status roles: dot + container + text always together ── */
+  --status-ok-bg: #c0dd97;
+  --status-ok-fg: #2c4d0a;
+  --status-ok-dot: #639922;
+  --status-neutral-bg: #e4dac9;
+  --status-neutral-fg: #6c5c48;
+  --status-neutral-dot: #a99a85;
+  --status-warn-bg: #ffdcad;
+  --status-warn-fg: #7a4a14;
+  --status-warn-dot: #e08a2c;
+  --status-error-bg: #ffdad6;
+  --status-error-fg: #410002;
+  --status-error-dot: #ba1a1a;
+
+  /* ── Semantic surfaces ── */
+  --surface-card: var(--surface-bright);
+  --surface-sheet: var(--surface-container-high);
+  --surface-sunken: var(--surface-container);
+  --surface-deep: var(--surface-container-lowest);
+  --scrim: rgb(58 46 34 / 0.42);
+  --shadow: rgb(58 46 34 / 0.16);
+
+  /* ── State layers ── */
+  --state-hover: 0.08;
+  --state-focus: 0.1;
+  --state-pressed: 0.1;
+  --disabled-content: color-mix(in srgb, var(--on-surface) 38%, transparent);
+  --disabled-container: color-mix(in srgb, var(--on-surface) 12%, transparent);
+
+  /* ── Type: one sans family, weights 400/500 only ── */
+  --font: system-ui, -apple-system, 'Inter', Roboto, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --weight-regular: 400;
+  --weight-medium: 500;
+
+  --headline-small-size: 24px;
+  --headline-small-line: 32px;
+  --title-large-size: 22px;
+  --title-large-line: 28px;
+  --title-medium-size: 16px;
+  --title-medium-line: 24px;
+  --title-small-size: 14px;
+  --title-small-line: 20px;
+  --body-large-size: 16px;
+  --body-large-line: 24px;
+  --body-medium-size: 14px;
+  --body-medium-line: 20px;
+  --body-small-size: 12px;
+  --body-small-line: 16px;
+  --label-large-size: 14px;
+  --label-large-line: 20px;
+  --label-medium-size: 12px;
+  --label-medium-line: 16px;
+
+  /* ── Shape ── */
+  --shape-extra-small: 4px;
+  --shape-small: 8px;
+  --shape-medium: 12px;
+  --shape-large: 16px;
+  --shape-extra-large: 28px;
+  --shape-full: 9999px;
+  --radius-card: 24px;
+  --radius-inner: 16px;
+  --radius-pill: 9999px;
+
+  /* ── Spacing (4px scale) ── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ── Motion ── */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --duration-short2: 120ms;
+  --duration-short4: 200ms;
+  --duration-medium2: 300ms;
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+
+  /* ── Elevation ── */
+  --elevation-1: 0 1px 2px var(--shadow), 0 1px 3px 1px var(--shadow);
+  --elevation-2: 0 1px 2px var(--shadow), 0 2px 6px 2px var(--shadow);
+  --elevation-3: 0 1px 3px var(--shadow), 0 4px 8px 3px var(--shadow);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --primary: #f4a85c;
+    --on-primary: #3a2410;
+    --primary-container: #5e3a10;
+    --on-primary-container: #ffd9b0;
+    --inverse-primary: #8b5000;
+
+    --secondary: #d0c0a4;
+    --on-secondary: #3a2e1f;
+    --secondary-container: #3f3324;
+    --on-secondary-container: #ffd9b0;
+
+    --tertiary: #cbb3ff;
+    --on-tertiary: #351570;
+    --tertiary-container: #4f2d94;
+    --on-tertiary-container: #ebddff;
+
+    --error: #ffb4ab;
+    --on-error: #5c1414;
+    --error-container: #5c1414;
+    --on-error-container: #ffb4ab;
+
+    --surface: #1a1611;
+    --surface-dim: #120f0b;
+    --surface-bright: #2b251d;
+    --surface-container-lowest: #14110c;
+    --surface-container-low: #201a14;
+    --surface-container: #251f18;
+    --surface-container-high: #302820;
+    --surface-container-highest: #3a3128;
+    --on-surface: #ede2d4;
+    --on-surface-muted: #b6a994;
+    --inverse-surface: #ede2d4;
+    --inverse-on-surface: #322a20;
+
+    --outline: #4d4334;
+    --outline-variant: #342c20;
+
+    --accent-icon: #ffb76b;
+    --danger-text: #ffb4ab;
+    --danger-outline: #6b3a34;
+
+    --status-ok-bg: #2d4413;
+    --status-ok-fg: #c8e3a0;
+    --status-ok-dot: #8fc24f;
+    --status-neutral-bg: #34291c;
+    --status-neutral-fg: #d0c0a4;
+    --status-neutral-dot: #b0a085;
+    --status-warn-bg: #5a3d12;
+    --status-warn-fg: #ffdcad;
+    --status-warn-dot: #ffb76b;
+    --status-error-bg: #5c1414;
+    --status-error-fg: #ffb4ab;
+    --status-error-dot: #ff5449;
+
+    --scrim: rgb(0 0 0 / 0.55);
+    --shadow: rgb(0 0 0 / 0.4);
+  }
+}
