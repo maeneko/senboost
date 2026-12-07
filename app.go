@@ -213,15 +213,17 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	})
 
 	// Seed the UI with a first status snapshot as soon as the helper answers.
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		diag := client.Diagnostics(context.Background())
-		if diag.Link.Connected {
-			bus.SetState(diag.Status)
-			bus.SeedLogs(diag.Logs)
-			bus.EmitLink(diag.Link)
-		}
-	}()
+	if !opts.setup {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			diag := client.Diagnostics(context.Background())
+			if diag.Link.Connected {
+				bus.SetState(diag.Status)
+				bus.SeedLogs(diag.Logs)
+				bus.EmitLink(diag.Link)
+			}
+		}()
+	}
 
 	return theApp.Run()
 }
