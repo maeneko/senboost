@@ -4,6 +4,7 @@ import {
   AppService,
   EngineService,
 } from '../../bindings/github.com/maeneko/senboost/internal/app/services'
+import PowerButton from '../components/power-button'
 import {
   STUB_STRATEGIES,
   type Diagnostics,
@@ -27,6 +28,15 @@ const STATE_CHIP: Record<EngineState, string> = {
   on: 'Работает',
   stopping: 'Остановка',
   error: 'Ошибка',
+}
+
+/* Capsule label: what the click does, or what is happening right now. */
+const POWER_LABEL: Record<EngineState, string> = {
+  off: 'Включить обход',
+  starting: 'Идёт включение обхода',
+  on: 'Остановить обход',
+  stopping: 'Идёт остановка обхода',
+  error: 'Включить обход заново',
 }
 
 function errorText(error: unknown): string {
@@ -218,27 +228,28 @@ export default function HomeScreen() {
             {status?.error ? <p className="error-text">{status.error}</p> : null}
             {error ? <p className="error-text">{error}</p> : null}
 
-            <div className="actions">
-              <button
-                type="button"
-                className={running ? 'btn btn-danger' : 'btn btn-primary'}
-                onClick={toggleEngine}
+            <div className="power-actions">
+              <PowerButton
+                state={state}
                 disabled={busy || transitional}
-              >
-                {running ? 'Остановить' : 'Запустить'}
-              </button>
-              <select
-                className="select"
-                aria-label="Стратегия"
-                value={strategy}
-                onChange={(event) => void chooseStrategy(event.target.value)}
-              >
-                {STUB_STRATEGIES.map((id) => (
-                  <option value={id} key={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
+                onClick={() => void toggleEngine()}
+                label={POWER_LABEL[state]}
+              />
+              <div className="strategy-select">
+                <select
+                  className="select select-block"
+                  aria-label="Стратегия"
+                  value={strategy}
+                  onChange={(event) => void chooseStrategy(event.target.value)}
+                >
+                  {STUB_STRATEGIES.map((id) => (
+                    <option value={id} key={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+                <span className="select-chevron" aria-hidden="true" />
+              </div>
             </div>
           </section>
 

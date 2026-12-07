@@ -190,10 +190,9 @@ a:hover {
   font-size: var(--body-small-size);
 }
 
-.actions {
+.power-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: var(--space-3);
 }
 
@@ -246,9 +245,38 @@ a:hover {
   min-height: 40px;
   border: 1px solid var(--outline);
   border-radius: var(--radius-pill);
-  background: var(--surface-card);
+  background: var(--surface-container-lowest);
   padding: 0 var(--space-4);
   cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.select-block {
+  width: 100%;
+}
+
+/* Chevron for the native-less select: two borders turned 45°. */
+.strategy-select {
+  position: relative;
+  display: block;
+}
+
+.strategy-select .select {
+  padding-right: var(--space-8);
+}
+
+.select-chevron {
+  position: absolute;
+  top: 50%;
+  right: var(--space-4);
+  width: 8px;
+  height: 8px;
+  margin-top: -6px;
+  border-right: 1.5px solid var(--on-surface-muted);
+  border-bottom: 1.5px solid var(--on-surface-muted);
+  transform: rotate(45deg);
+  pointer-events: none;
 }
 
 .chip {

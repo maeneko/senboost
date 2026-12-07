@@ -66,6 +66,20 @@
   --status-error-fg: #410002;
   --status-error-dot: #ba1a1a;
 
+  /* ── Power control: capsule with the wavy indicator ──
+     Aliases over the roles above, so the pair stays correct in both themes.
+     Off is tonal (secondary-container), on is primary; the flat track is the
+     content colour at 30%. */
+  --power-container: var(--secondary-container);
+  --power-content: var(--on-secondary-container);
+  --power-track: color-mix(in srgb, var(--power-content) 30%, transparent);
+  --power-on-container: var(--primary);
+  --power-on-content: var(--on-primary);
+  --power-on-track: color-mix(in srgb, var(--power-on-content) 30%, transparent);
+  --power-disabled-container: var(--disabled-container);
+  --power-disabled-content: var(--disabled-content);
+  --power-disabled-track: color-mix(in srgb, var(--disabled-content) 30%, transparent);
+
   /* ── Semantic surfaces ── */
   --surface-card: var(--surface-bright);
   --surface-sheet: var(--surface-container-high);
@@ -138,6 +152,15 @@
   --motion-fast: 150ms;
   --motion-base: 200ms;
 
+  /* Power capsule: fill = spring out of the button, drain = accelerates away,
+     idle wave = one wavelength per run duration, linear and endless. */
+  --power-color-duration: 180ms;
+  --power-fill-duration: 550ms;
+  --power-fill-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --power-drain-duration: 420ms;
+  --power-drain-ease: cubic-bezier(0.45, 0, 0.9, 0.35);
+  --power-run-duration: 1600ms;
+
   /* ── Elevation ── */
   --elevation-1: 0 1px 2px var(--shadow), 0 1px 3px 1px var(--shadow);
   --elevation-2: 0 1px 2px var(--shadow), 0 2px 6px 2px var(--shadow);
@@ -201,6 +224,17 @@
     --status-error-bg: #5c1414;
     --status-error-fg: #ffb4ab;
     --status-error-dot: #ff5449;
+
+    /* Power control — same aliases; the values come from the dark roles above */
+    --power-container: var(--secondary-container);
+    --power-content: var(--on-secondary-container);
+    --power-track: color-mix(in srgb, var(--power-content) 30%, transparent);
+    --power-on-container: var(--primary);
+    --power-on-content: var(--on-primary);
+    --power-on-track: color-mix(in srgb, var(--power-on-content) 30%, transparent);
+    --power-disabled-container: var(--disabled-container);
+    --power-disabled-content: var(--disabled-content);
+    --power-disabled-track: color-mix(in srgb, var(--disabled-content) 30%, transparent);
 
     --scrim: rgb(0 0 0 / 0.55);
     --shadow: rgb(0 0 0 / 0.4);
