@@ -196,44 +196,11 @@ a:hover {
   text-transform: uppercase;
 }
 
-.status-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
 .status-title {
   margin: var(--space-1) 0 0;
   font-size: var(--headline-small-size);
   line-height: var(--headline-small-line);
   font-weight: var(--weight-medium);
-}
-
-.status-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: var(--shape-full);
-  background: var(--status-neutral-dot);
-  margin-top: var(--space-2);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--status-neutral-dot) 18%, transparent);
-  transition: background var(--motion-fast) var(--ease-standard);
-}
-
-.status-dot[data-state='on'] {
-  background: var(--status-ok-dot);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--status-ok-dot) 18%, transparent);
-}
-
-.status-dot[data-state='starting'],
-.status-dot[data-state='stopping'] {
-  background: var(--status-warn-dot);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--status-warn-dot) 18%, transparent);
-}
-
-.status-dot[data-state='error'] {
-  background: var(--status-error-dot);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--status-error-dot) 18%, transparent);
 }
 
 .meta-grid {

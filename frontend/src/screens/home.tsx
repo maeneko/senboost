@@ -26,14 +26,11 @@ export default function HomeScreen({
   return (
     <main className="screen">
       <section className="card" aria-labelledby="status-title">
-        <div className="status-head">
-          <div>
-            <p className="eyebrow">Движок</p>
-            <h1 className="status-title" id="status-title">
-              {STATE_LABEL[state]}
-            </h1>
-          </div>
-          <span className="status-dot" data-state={state} aria-hidden="true" />
+        <div>
+          <p className="eyebrow">Движок</p>
+          <h1 className="status-title" id="status-title">
+            {STATE_LABEL[state]}
+          </h1>
         </div>
 
         <dl className="meta-grid">
