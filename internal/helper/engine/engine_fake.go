@@ -22,8 +22,9 @@ type Fake struct {
 	transitionDelay time.Duration
 }
 
-// NewFake creates a fake engine in the off state.
-func NewFake() *Fake {
+// newFake creates a fake engine in the off state. The public constructor is
+// engine.NewFake in factory.go; tests use the concrete type directly.
+func newFake() *Fake {
 	return &Fake{
 		status:          Status{State: StateOff, Backend: "fake", EnginePID: 0},
 		transitionDelay: 40 * time.Millisecond,

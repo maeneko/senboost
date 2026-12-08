@@ -1,6 +1,6 @@
 // Command senboost-helper is the privileged side of SenBoost.
 //
-//	senboost-helper serve --engine=fake [--socket PATH]
+//	senboost-helper serve [--engine=auto|fake] [--socket PATH]
 //	senboost-helper setup [--target DIR] [--source FILE] [--assets DIR] [--progress FILE]
 //	senboost-helper remove [--target DIR] [--progress FILE]
 //	senboost-helper version
@@ -66,11 +66,11 @@ func run(args []string) error {
 }
 
 const usage = `senboost-helper commands:
-  serve --engine=fake [--socket PATH]   run the helper server
-  setup [--target DIR] [--progress F]   install helper + service stub
-  remove [--target DIR] [--progress F]  remove the installation
-  version                               print the helper version
-  --smoke [--cycle]                     connect and send hello (CI smoke)
+  serve [--engine=auto|fake] [--socket PATH]  run the helper server
+  setup [--target DIR] [--progress F]         install helper + service stub
+  remove [--target DIR] [--progress F]        remove the installation
+  version                                     print the helper version
+  --smoke [--cycle]                           connect and send hello (CI smoke)
 `
 
 func usageError() error {
@@ -80,14 +80,22 @@ func usageError() error {
 
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	engineName := fs.String("engine", "fake", "engine backend (stage 0 only fake)")
+	engineName := fs.String("engine", "auto", "engine backend: auto (winws2 on Windows, fake elsewhere) or fake")
 	socket := fs.String("socket", "", "socket path / named pipe (default: state dir)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *engineName != "fake" {
-		return fmt.Errorf("unsupported engine %q: stage 0 only ships --engine=fake", *engineName)
+
+	var eng engine.Engine
+	switch *engineName {
+	case "auto":
+		eng = engine.New(engine.Config{AssetsDir: appdir.Zapret2Dir()})
+	case "fake":
+		eng = engine.NewFake()
+	default:
+		return fmt.Errorf("unsupported engine %q: use auto or fake", *engineName)
 	}
+
 	if err := appdir.EnsureStateDir(); err != nil {
 		return err
 	}
@@ -100,7 +108,6 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("open lists: %w", err)
 	}
-	eng := engine.NewFake()
 	dispatch := helper.NewDispatch(eng, cfg, store, contract.HelperVersion)
 
 	addr := *socket
@@ -113,14 +120,14 @@ func serve(args []string) error {
 	if err := srv.Listen(); err != nil {
 		return err
 	}
-	logger.Info("helper listening", "addr", addr, "engine", *engineName, "pid", os.Getpid())
+	logger.Info("helper listening", "addr", addr, "engine", eng.Status().Backend, "assets", appdir.Zapret2Dir(), "pid", os.Getpid())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if cfg.Get().AutoStart {
 		go func() {
-			logger.Info("engine autoStart is enabled; starting fake engine")
+			logger.Info("engine autoStart is enabled; starting engine", "strategy", cfg.Get().StrategyID)
 			if err := eng.Start(ctx, cfg.Get().StrategyID); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Error("autoStart failed", "error", err)
 			}

@@ -16,6 +16,10 @@ const EnvStateDir = "SENBOOST_STATE_DIR"
 // EnvSocket overrides the helper socket / pipe address.
 const EnvSocket = "SENBOOST_HELPER_SOCKET"
 
+// EnvZapret2Dir overrides the zapret2 asset root. It is the development escape
+// hatch for running the Windows engine against a checkout.
+const EnvZapret2Dir = "SENBOOST_ZAPRET2_DIR"
+
 // StateDir returns the helper state directory:
 //
 //	macOS:   ~/Library/Application Support/SenBoost
@@ -61,6 +65,16 @@ func ListsDir() string {
 // EngineConfigPath is the helper's engine.json path.
 func EngineConfigPath() string {
 	return filepath.Join(StateDir(), "engine.json")
+}
+
+// Zapret2Dir is the zapret2 asset root used by the winws2 engine: bin/winws2.exe,
+// lua/ and lists/ live here. Setup copies resources/zapret2 into this directory;
+// SENBOOST_ZAPRET2_DIR points at a checkout during development.
+func Zapret2Dir() string {
+	if dir := os.Getenv(EnvZapret2Dir); dir != "" {
+		return dir
+	}
+	return filepath.Join(StateDir(), "zapret2")
 }
 
 // UISettingsPath is the GUI's ui.json path.

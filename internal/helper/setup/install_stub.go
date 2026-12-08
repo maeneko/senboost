@@ -105,6 +105,15 @@ func Install(opts Options) (Manifest, error) {
 		rep.Step("copy-assets", 55, "ресурсы не указаны — пропуск")
 	}
 
+	// The winws2 engine is optional: the macOS/Linux builds ship without it,
+	// so a missing source is a skip, not a failure.
+	rep.Step("copy-zapret2", 65, "копирование движка zapret2")
+	if src := findZapret2Source(opts.AssetsDir); src == "" {
+		rep.Step("copy-zapret2", 65, "движок zapret2 не найден — пропуск")
+	} else if err := copyTree(src, filepath.Join(target, "zapret2")); err != nil {
+		return Manifest{}, fmt.Errorf("copy zapret2: %w", err)
+	}
+
 	rep.Step("service", 75, "регистрация заглушки службы")
 	servicePath, live, err := writeServiceStub(target, helperPath)
 	if err != nil {
@@ -150,6 +159,7 @@ func Remove(opts Options) error {
 	paths := []string{
 		filepath.Join(target, "bin"),
 		filepath.Join(target, "assets"),
+		filepath.Join(target, "zapret2"),
 		filepath.Join(target, "launchd"),
 		filepath.Join(target, "systemd"),
 		filepath.Join(target, "service"),
@@ -199,7 +209,7 @@ func writeServiceStub(target, helperPath string) (path string, live bool, err er
 			return "", false, err
 		}
 		path = filepath.Join(dir, "install-service.cmd")
-		content := fmt.Sprintf("@echo off\r\nsc create SenBoostHelper binPath= \"\\\"%s\\\" serve --engine=fake\" start= auto\r\nsc start SenBoostHelper\r\n", helperPath)
+		content := fmt.Sprintf("@echo off\r\nsc create SenBoostHelper binPath= \"\\\"%s\\\" serve --engine=auto\" start= auto\r\nsc start SenBoostHelper\r\n", helperPath)
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			return "", false, err
 		}
@@ -317,6 +327,38 @@ func checkWritable(dir string) error {
 	name := f.Name()
 	_ = f.Close()
 	return os.Remove(name)
+}
+
+// findZapret2Source locates the zapret2 payload. Packaged builds keep it in
+// the assets tree; a development checkout keeps it in resources/zapret2/win.
+// It returns "" when no winws2.exe is available, which makes setup skip the
+// engine instead of failing on platforms that do not ship it.
+func findZapret2Source(assetsDir string) string {
+	var candidates []string
+	if assetsDir != "" {
+		candidates = append(candidates,
+			filepath.Join(assetsDir, "zapret2", "win"),
+			filepath.Join(assetsDir, "zapret2"),
+			assetsDir,
+		)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(wd, "resources", "zapret2", "win"))
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(dir, "resources", "zapret2", "win"),
+			filepath.Join(dir, "..", "resources", "zapret2", "win"),
+		)
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(filepath.Join(candidate, "bin", "winws2.exe"))
+		if err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func copyTree(src, dst string) error {

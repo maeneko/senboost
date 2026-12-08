@@ -27,7 +27,7 @@ func (r *recorder) EngineLog(line string) {
 }
 
 func TestFakeLifecycle(t *testing.T) {
-	fake := NewFake()
+	fake := newFake()
 	fake.SetTransitionDelay(time.Millisecond)
 	rec := &recorder{}
 	fake.SetObserver(rec)
@@ -74,14 +74,14 @@ func TestFakeLifecycle(t *testing.T) {
 }
 
 func TestStartRequiresStrategy(t *testing.T) {
-	fake := NewFake()
+	fake := newFake()
 	if err := fake.Start(context.Background(), ""); err != ErrNoStrategy {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestBusyDuringTransition(t *testing.T) {
-	fake := NewFake()
+	fake := newFake()
 	fake.SetTransitionDelay(200 * time.Millisecond)
 
 	done := make(chan error, 1)

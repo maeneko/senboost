@@ -9,8 +9,9 @@ import (
 	"sync"
 )
 
-// DefaultStrategyID is the strategy selected on a fresh install.
-const DefaultStrategyID = "fake-a"
+// DefaultStrategyID is the strategy selected on a fresh install. It is a real
+// catalog id so the winws2 engine can start without a trip through the picker.
+const DefaultStrategyID = "general"
 
 // File is the on-disk engine.json shape.
 type File struct {

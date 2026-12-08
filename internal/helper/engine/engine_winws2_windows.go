@@ -1,0 +1,411 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/maeneko/senboost/internal/strategies"
+)
+
+const (
+	winws2LogLimit    = 200
+	winws2StopTimeout = 5 * time.Second
+)
+
+// Winws2 runs the zapret2 engine (winws2.exe) as a child of the helper.
+//
+// winws2 needs WinDivert and cygwin1.dll from its own directory, so the process
+// runs with cmd.Dir set to <assets>/bin. A job object owns the process tree:
+// terminating the job (or the helper handing over its handle on exit) also
+// kills any grandchildren winws2 spawned.
+type Winws2 struct {
+	mu       sync.Mutex
+	observer Observer
+	status   Status
+	logs     []string
+	lastLog  string
+
+	assetsDir string
+
+	cmd      *exec.Cmd
+	job      windows.Handle
+	done     chan struct{}
+	stopping bool
+}
+
+// NewWinws2 creates a winws2 engine in the off state.
+func NewWinws2(cfg Config) *Winws2 {
+	w := &Winws2{
+		status:    Status{State: StateOff, Backend: "winws2"},
+		assetsDir: cfg.AssetsDir,
+	}
+	if cfg.Observer != nil {
+		w.observer = cfg.Observer
+	}
+	return w
+}
+
+func (w *Winws2) SetObserver(o Observer) {
+	w.mu.Lock()
+	w.observer = o
+	w.mu.Unlock()
+}
+
+func (w *Winws2) Status() Status {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.status
+}
+
+func (w *Winws2) Logs() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]string, len(w.logs))
+	copy(out, w.logs)
+	return out
+}
+
+// Start validates the strategy and assets, replaces a running winws2 and
+// launches the new command line.
+func (w *Winws2) Start(ctx context.Context, strategyID string) error {
+	if strategyID == "" {
+		return ErrNoStrategy
+	}
+	strategy, ok := strategies.Get(strategyID)
+	if !ok {
+		err := fmt.Errorf("unknown strategy %q", strategyID)
+		w.startFailed(err)
+		return err
+	}
+
+	binDir, exe, err := winws2Assets(w.assetsDir)
+	if err != nil {
+		w.startFailed(err)
+		return err
+	}
+
+	args, err := buildWinws2Args(strategy, winws2Options(w.assetsDir, binDir))
+	if err != nil {
+		w.startFailed(err)
+		return err
+	}
+
+	w.mu.Lock()
+	if w.status.State == StateStarting || w.status.State == StateStopping {
+		w.mu.Unlock()
+		return ErrBusy
+	}
+	prevCmd, prevJob, prevDone := w.cmd, w.job, w.done
+	w.cmd, w.job, w.done = nil, 0, nil
+	w.stopping = true
+
+	w.status.State = StateStarting
+	w.status.Backend = "winws2"
+	w.status.StrategyID = strategyID
+	w.status.Error = ""
+	w.status.StartedAt = nil
+	w.status.EnginePID = 0
+	if prevCmd != nil {
+		w.emitLogLocked("stopping previous winws2 process")
+	}
+	w.emitStateLocked()
+	w.mu.Unlock()
+
+	if prevCmd != nil {
+		w.terminate(prevCmd, prevJob)
+		waitClosed(prevDone, winws2StopTimeout)
+		closeIfValid(prevJob)
+	}
+
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = binDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	writer := &logWriter{emit: w.appendLog}
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+
+	if err := cmd.Start(); err != nil {
+		w.mu.Lock()
+		w.stopping = false
+		w.status.State = StateError
+		w.status.Error = fmt.Sprintf("start winws2: %v", err)
+		w.emitLogLocked(w.status.Error)
+		w.emitStateLocked()
+		w.mu.Unlock()
+		return fmt.Errorf("start winws2: %w", err)
+	}
+
+	job := assignJob(cmd.Process.Pid)
+	done := make(chan struct{})
+
+	w.mu.Lock()
+	w.cmd = cmd
+	w.job = job
+	w.done = done
+	w.stopping = false
+	now := time.Now()
+	w.status.State = StateOn
+	w.status.StartedAt = &now
+	w.status.EnginePID = cmd.Process.Pid
+	w.status.Error = ""
+	w.emitLogLocked(fmt.Sprintf("winws2 is on with strategy %s (pid %d)", strategy.Name, cmd.Process.Pid))
+	w.emitStateLocked()
+	w.mu.Unlock()
+
+	go w.wait(cmd, done)
+	return nil
+}
+
+// Stop terminates the engine, waiting up to five seconds for the process tree
+// to exit. It is a no-op when the engine is already off.
+func (w *Winws2) Stop(ctx context.Context) error {
+	w.mu.Lock()
+	if w.status.State == StateStarting || w.status.State == StateStopping {
+		w.mu.Unlock()
+		return ErrBusy
+	}
+	if w.cmd == nil {
+		w.stopping = false
+		w.status.State = StateOff
+		w.status.EnginePID = 0
+		w.status.StartedAt = nil
+		w.status.Error = ""
+		w.emitStateLocked()
+		w.mu.Unlock()
+		return nil
+	}
+	w.status.State = StateStopping
+	w.stopping = true
+	cmd, job, done := w.cmd, w.job, w.done
+	w.emitLogLocked("stopping winws2")
+	w.emitStateLocked()
+	w.mu.Unlock()
+
+	w.terminate(cmd, job)
+	waitClosed(done, winws2StopTimeout)
+
+	w.mu.Lock()
+	if w.stopping {
+		w.stopping = false
+		w.status.State = StateOff
+		w.status.EnginePID = 0
+		w.status.StartedAt = nil
+		w.status.Error = ""
+		w.emitLogLocked("winws2 is off")
+		w.emitStateLocked()
+	}
+	w.mu.Unlock()
+	return nil
+}
+
+// SetStrategy stores the strategy and restarts a running engine on it.
+func (w *Winws2) SetStrategy(strategyID string) error {
+	if strategyID == "" {
+		return ErrNoStrategy
+	}
+	if _, ok := strategies.Get(strategyID); !ok {
+		return fmt.Errorf("unknown strategy %q", strategyID)
+	}
+
+	w.mu.Lock()
+	restart := w.status.State == StateOn
+	w.status.StrategyID = strategyID
+	if !restart {
+		w.emitLogLocked("strategy set to " + strategyID)
+		w.emitStateLocked()
+	}
+	w.mu.Unlock()
+
+	if restart {
+		return w.Start(context.Background(), strategyID)
+	}
+	return nil
+}
+
+// wait reaps the process and reports an unexpected exit.
+func (w *Winws2) wait(cmd *exec.Cmd, done chan struct{}) {
+	err := cmd.Wait()
+	close(done)
+
+	w.mu.Lock()
+	if w.cmd != cmd {
+		w.mu.Unlock()
+		return
+	}
+	w.cmd = nil
+	job := w.job
+	w.job = 0
+	stoppedByUser := w.stopping || w.status.State == StateStopping
+	if stoppedByUser {
+		w.mu.Unlock()
+		closeIfValid(job)
+		return
+	}
+
+	w.status.State = StateError
+	w.status.EnginePID = 0
+	w.status.StartedAt = nil
+	exit := "exit status unknown"
+	if err != nil {
+		exit = err.Error()
+	}
+	last := w.lastLog
+	if last == "" {
+		last = "no output"
+	}
+	w.status.Error = fmt.Sprintf("winws2 exited (%s); last log: %s", exit, last)
+	w.emitLogLocked("winws2 stopped unexpectedly: " + exit)
+	w.emitStateLocked()
+	w.mu.Unlock()
+
+	closeIfValid(job)
+}
+
+func (w *Winws2) startFailed(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.emitLogLocked("winws2: " + err.Error())
+	if w.status.State == StateOn {
+		// Keep the running engine's snapshot intact; the caller still gets
+		// the error.
+		return
+	}
+	w.status.State = StateError
+	w.status.Error = err.Error()
+	w.status.EnginePID = 0
+	w.status.StartedAt = nil
+	w.emitStateLocked()
+}
+
+// terminate kills the whole process tree, preferring the job object.
+func (w *Winws2) terminate(cmd *exec.Cmd, job windows.Handle) {
+	if job != 0 {
+		if err := windows.TerminateJobObject(job, 1); err == nil {
+			return
+		}
+	}
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), winws2StopTimeout)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+}
+
+// assignJob puts winws2 into a kill-on-close job object so stopping the engine
+// (or the helper dying) tears down the whole tree. A zero handle means the job
+// could not be created; Stop falls back to taskkill.
+func assignJob(pid int) windows.Handle {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0
+	}
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	_, _ = windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)),
+		uint32(unsafe.Sizeof(limits)),
+	)
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return job
+	}
+	_ = windows.AssignProcessToJobObject(job, process)
+	_ = windows.CloseHandle(process)
+	return job
+}
+
+func closeIfValid(h windows.Handle) {
+	if h != 0 {
+		_ = windows.CloseHandle(h)
+	}
+}
+
+func waitClosed(done <-chan struct{}, timeout time.Duration) {
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func (w *Winws2) appendLog(line string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.appendLogLocked(line)
+}
+
+// appendLogLocked records one log line. Callers must hold w.mu.
+func (w *Winws2) appendLogLocked(line string) {
+	line = strings.TrimSpace(strings.TrimRight(line, "\r\n"))
+	if line == "" {
+		return
+	}
+	entry := time.Now().Format("15:04:05") + " " + line
+	w.logs = append(w.logs, entry)
+	if len(w.logs) > winws2LogLimit {
+		w.logs = w.logs[len(w.logs)-winws2LogLimit:]
+	}
+	w.lastLog = line
+	if w.observer != nil {
+		w.observer.EngineLog(entry)
+	}
+}
+
+// emitLogLocked records a helper-side engine message. Callers hold w.mu.
+func (w *Winws2) emitLogLocked(line string) {
+	w.appendLogLocked(line)
+}
+
+func (w *Winws2) emitStateLocked() {
+	if w.observer != nil {
+		w.observer.EngineStateChanged(w.status)
+	}
+}
+
+// logWriter splits winws2's stdout/stderr into lines and forwards them to the
+// engine log. Long lines without a newline are flushed at 64 KiB.
+type logWriter struct {
+	mu   sync.Mutex
+	buf  []byte
+	emit func(string)
+}
+
+func (l *logWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf = append(l.buf, p...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := string(l.buf[:i])
+		l.buf = l.buf[i+1:]
+		l.emit(line)
+	}
+	if len(l.buf) > 64*1024 {
+		l.emit(string(l.buf))
+		l.buf = nil
+	}
+	return len(p), nil
+}

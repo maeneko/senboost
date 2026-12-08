@@ -251,8 +251,9 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 }
 
 // maybeSpawn starts a development helper next to the GUI binary when none is
-// running. This keeps `wails3 run` self-contained in stage 0; production
-// launches the installed service instead.
+// running. This keeps `wails3 run` self-contained; production launches the
+// installed service instead. The helper picks winws2 on Windows and the fake
+// engine elsewhere when asked for --engine=auto.
 func (c *Client) maybeSpawn(ctx context.Context) error {
 	if c.noSpawn {
 		return errors.New("helper auto-spawn disabled")
@@ -266,7 +267,7 @@ func (c *Client) maybeSpawn(ctx context.Context) error {
 	if path == "" {
 		return errors.New("helper binary not found")
 	}
-	cmd := exec.CommandContext(ctx, path, "serve", "--engine=fake", "--socket", c.addr)
+	cmd := exec.CommandContext(ctx, path, "serve", "--engine=auto", "--socket", c.addr)
 	cmd.Env = os.Environ()
 	configureSpawn(cmd)
 	if err := cmd.Start(); err != nil {

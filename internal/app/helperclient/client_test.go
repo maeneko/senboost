@@ -39,7 +39,9 @@ func TestClientLifecycleOverUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := engine.NewFake()
-	fake.SetTransitionDelay(time.Millisecond)
+	if concrete, ok := fake.(*engine.Fake); ok {
+		concrete.SetTransitionDelay(time.Millisecond)
+	}
 	dispatch := helper.NewDispatch(fake, cfg, store, contract.HelperVersion)
 	srv := server.New(addr, dispatch, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err := srv.Listen(); err != nil {

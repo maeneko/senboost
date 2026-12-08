@@ -106,3 +106,38 @@ func readProgress(t *testing.T, path string) []contract.SetupProgress {
 	}
 	return out
 }
+
+func TestInstallCopiesZapret2AndRemovesIt(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "SenBoost")
+	assets := filepath.Join(t.TempDir(), "assets")
+	win := filepath.Join(assets, "zapret2", "win")
+	if err := os.MkdirAll(filepath.Join(win, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(win, "lists"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(win, "bin", "winws2.exe"), []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(win, "lists", "ipset-all.txt"), []byte("1.1.1.0/24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Install(Options{Target: target, AssetsDir: assets, Version: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "zapret2", "bin", "winws2.exe")); err != nil {
+		t.Fatalf("zapret2 engine not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "zapret2", "lists", "ipset-all.txt")); err != nil {
+		t.Fatalf("zapret2 lists not installed: %v", err)
+	}
+
+	if err := Remove(Options{Target: target}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "zapret2")); !os.IsNotExist(err) {
+		t.Fatalf("zapret2 survived remove: %v", err)
+	}
+}
