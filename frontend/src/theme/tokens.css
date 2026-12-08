@@ -158,6 +158,11 @@
   --power-color-duration: 180ms;
   --power-ink-delay: 40ms;
 
+  /* ── Header icon button and app icon ── */
+  --icon-button-size: 44px;
+  --icon-size: 20px;
+  --brand-icon-size: 36px;
+
   /* ── Elevation ── */
   --elevation-1: 0 1px 2px var(--shadow), 0 1px 3px 1px var(--shadow);
   --elevation-2: 0 1px 2px var(--shadow), 0 2px 6px 2px var(--shadow);

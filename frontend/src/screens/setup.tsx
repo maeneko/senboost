@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import icon from '../assets/senboost-icon.png'
 import { Events } from '@wailsio/runtime'
 import { SetupService } from '../../bindings/github.com/maeneko/senboost/internal/app/services'
 import type { SetupModeInfo, SetupProgress } from '../types'
@@ -86,9 +87,7 @@ export default function SetupScreen() {
       <div className="titlebar-drag" aria-hidden="true" />
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            S
-          </span>
+          <img className="brand-icon" src={icon} alt="" aria-hidden="true" />
           SenBoost
         </div>
         {mode ? <span className="chip">{mode.platform}</span> : null}
