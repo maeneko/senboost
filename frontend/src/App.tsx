@@ -9,11 +9,11 @@ import HomeScreen from './screens/home'
 import SettingsScreen from './screens/settings'
 import { errorText } from './lib/engine-text'
 import {
-  STUB_STRATEGIES,
   type Diagnostics,
   type EngineStatus,
   type LinkState,
   type LogBatch,
+  type StrategyInfo,
 } from './types'
 
 /**
@@ -30,7 +30,8 @@ export default function App() {
   const [logs, setLogs] = useState<string[]>([])
   const [error, setError] = useState<string>('')
   const [busy, setBusy] = useState(false)
-  const [strategy, setStrategy] = useState<string>(STUB_STRATEGIES[0])
+  const [strategy, setStrategy] = useState<string>('')
+  const [strategies, setStrategies] = useState<StrategyInfo[]>([])
   const [closeToTray, setCloseToTray] = useState(true)
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [trayAvailable, setTrayAvailable] = useState(false)
@@ -45,6 +46,15 @@ export default function App() {
     AppService.GetLaunchAtLogin()
       .then((value) => alive && setLaunchAtLogin(value))
       .catch(() => undefined)
+
+    EngineService.Strategies()
+      .then((list) => {
+        if (!alive) return
+        const items = list ?? []
+        setStrategies(items)
+        setStrategy((current) => current || items[0]?.id || '')
+      })
+      .catch((err) => alive && setError(errorText(err)))
 
     EngineService.Diagnostics()
       .then((diag) => {
@@ -163,6 +173,7 @@ export default function App() {
           status={status}
           busy={busy}
           strategy={strategy}
+          strategies={strategies}
           error={error}
           onToggle={() => void toggleEngine()}
           onStrategy={(id) => void chooseStrategy(id)}

@@ -17,6 +17,10 @@ import * as helperclient$0 from "../helperclient/models.js";
 // @ts-ignore: Unused imports
 import * as contract$0 from "../../contract/models.js";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 /**
  * Diagnostics bundles status, logs and link state for the home screen.
  */
@@ -57,4 +61,12 @@ export function Status(): $CancellablePromise<contract$0.EngineStatus> {
  */
 export function Stop(): $CancellablePromise<contract$0.EngineStatus> {
     return $Call.ByID(497410968);
+}
+
+/**
+ * Strategies lists the built-in Flowseal strategies for the strategy picker.
+ * The UI shows Name and submits ID.
+ */
+export function Strategies(): $CancellablePromise<$models.StrategyInfo[] | null> {
+    return $Call.ByID(606034105);
 }

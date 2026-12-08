@@ -11,3 +11,11 @@ export interface SetupModeInfo {
     "helperPath": string;
     "trayAvailable": boolean;
 }
+
+/**
+ * StrategyInfo is one entry of the strategy picker.
+ */
+export interface StrategyInfo {
+    "id": string;
+    "name": string;
+}

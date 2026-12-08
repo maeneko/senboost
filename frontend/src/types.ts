@@ -60,4 +60,7 @@ export interface SetupModeInfo {
   trayAvailable: boolean
 }
 
-export const STUB_STRATEGIES = ['fake-a', 'fake-b', 'fake-c'] as const
+export interface StrategyInfo {
+  id: string
+  name: string
+}

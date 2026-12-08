@@ -1,12 +1,13 @@
 import PowerButton from '../components/power-button'
 import { POWER_LABEL, STATE_LABEL, formatTime } from '../lib/engine-text'
-import { STUB_STRATEGIES, type EngineState, type EngineStatus } from '../types'
+import type { EngineState, EngineStatus, StrategyInfo } from '../types'
 
 interface HomeScreenProps {
   state: EngineState
   status: EngineStatus | null
   busy: boolean
   strategy: string
+  strategies: StrategyInfo[]
   error: string
   onToggle: () => void
   onStrategy: (id: string) => void
@@ -17,11 +18,14 @@ export default function HomeScreen({
   status,
   busy,
   strategy,
+  strategies,
   error,
   onToggle,
   onStrategy,
 }: HomeScreenProps) {
   const transitional = state === 'starting' || state === 'stopping'
+  const currentID = status?.strategyId || strategy
+  const currentName = strategies.find((item) => item.id === currentID)?.name ?? currentID
 
   return (
     <main className="screen">
@@ -40,7 +44,7 @@ export default function HomeScreen({
           </div>
           <div>
             <dt>Стратегия</dt>
-            <dd className="mono">{status?.strategyId || strategy}</dd>
+            <dd>{currentName || '—'}</dd>
           </div>
           <div>
             <dt>Запущен</dt>
@@ -69,9 +73,9 @@ export default function HomeScreen({
               value={strategy}
               onChange={(event) => onStrategy(event.target.value)}
             >
-              {STUB_STRATEGIES.map((id) => (
-                <option value={id} key={id}>
-                  {id}
+              {strategies.map((item) => (
+                <option value={item.id} key={item.id}>
+                  {item.name}
                 </option>
               ))}
             </select>

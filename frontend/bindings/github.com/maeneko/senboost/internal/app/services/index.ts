@@ -13,5 +13,6 @@ export {
 };
 
 export type {
-    SetupModeInfo
+    SetupModeInfo,
+    StrategyInfo
 } from "./models.js";
