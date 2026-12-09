@@ -11,6 +11,7 @@ import (
 
 	"github.com/maeneko/senboost/internal/app/events"
 	"github.com/maeneko/senboost/internal/app/helperclient"
+	"github.com/maeneko/senboost/internal/app/migrate"
 	"github.com/maeneko/senboost/internal/app/services"
 	"github.com/maeneko/senboost/internal/app/settings"
 	"github.com/maeneko/senboost/internal/app/tray"
@@ -60,6 +61,28 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	st, err := settings.Open(appdir.UISettingsPath())
 	if err != nil {
 		return err
+	}
+
+	// The old Electron app kept its preferences in the same Application Support
+	// directory on macOS. close-to-tray must be applied before the window is
+	// built; strategy and engine auto-start need the helper and go to the seed
+	// goroutine below.
+	var legacy migrate.Import
+	hasLegacy := false
+	if !opts.setup {
+		legacy, hasLegacy = migrate.Read(appdir.StateDir())
+		if hasLegacy {
+			if err := migrate.ApplyUI(st, legacy); err != nil {
+				log.Printf("senboost: migrate ui settings: %v", err)
+			}
+			if !legacy.HasHelperFields() {
+				if err := migrate.Mark(appdir.StateDir(), legacy, migrate.Source()); err != nil {
+					log.Printf("senboost: write migration marker: %v", err)
+				} else {
+					hasLegacy = false
+				}
+			}
+		}
 	}
 
 	bus := events.New()
@@ -212,16 +235,40 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		}
 	})
 
-	// Seed the UI with a first status snapshot as soon as the helper answers.
+	// Seed the UI with a first status snapshot as soon as the helper answers,
+	// then apply the preferences of the old Electron build exactly once.
 	if !opts.setup {
 		go func() {
 			time.Sleep(300 * time.Millisecond)
-			diag := client.Diagnostics(context.Background())
-			if diag.Link.Connected {
-				bus.SetState(diag.Status)
-				bus.SeedLogs(diag.Logs)
-				bus.EmitLink(diag.Link)
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				diag := client.Diagnostics(context.Background())
+				if diag.Link.Connected {
+					bus.SetState(diag.Status)
+					bus.SeedLogs(diag.Logs)
+					bus.EmitLink(diag.Link)
+					break
+				}
+				if time.Now().After(deadline) {
+					log.Printf("senboost: helper did not answer, migration postponed")
+					return
+				}
+				time.Sleep(250 * time.Millisecond)
 			}
+			if !hasLegacy {
+				return
+			}
+			mctx, mcancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer mcancel()
+			if err := migrate.ApplyHelper(mctx, client, legacy); err != nil {
+				log.Printf("senboost: migrate helper settings: %v", err)
+				return
+			}
+			if err := migrate.Mark(appdir.StateDir(), legacy, migrate.Source()); err != nil {
+				log.Printf("senboost: write migration marker: %v", err)
+				return
+			}
+			log.Printf("senboost: imported settings from %s", migrate.Source())
 		}()
 	}
 
