@@ -65,7 +65,8 @@ export function Stop(): $CancellablePromise<contract$0.EngineStatus> {
 
 /**
  * Strategies lists the built-in Flowseal strategies for the strategy picker.
- * The UI shows Name and submits ID.
+ * The UI shows Name and submits ID; Profiles is the number of winws2 profiles
+ * (--new blocks) in the strategy, shown as a secondary line in the picker.
  */
 export function Strategies(): $CancellablePromise<$models.StrategyInfo[] | null> {
     return $Call.ByID(606034105);

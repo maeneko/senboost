@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
+import ErrorNotice from '../components/error-notice'
 import { STATE_CHIP } from '../lib/engine-text'
 import { detectPlatform, type Platform } from '../lib/platform'
 import type { EngineState } from '../types'
@@ -114,7 +115,7 @@ export default function SettingsScreen({
         </div>
       </section>
 
-      {error ? <p className="error-text">{error}</p> : null}
+      {error ? <ErrorNotice message={error} /> : null}
 
       <section className="card card-log" aria-labelledby="log-title">
         <div className="card-head">

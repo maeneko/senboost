@@ -1,11 +1,15 @@
 import icon from '../assets/senboost-icon.png'
-import type { LinkState } from '../types'
 
-export type Screen = 'home' | 'settings'
+export type Screen = 'home' | 'settings' | 'strategies'
+
+const SCREEN_TITLE: Record<Exclude<Screen, 'home'>, string> = {
+  settings: 'Настройки',
+  strategies: 'Стратегии',
+}
 
 interface AppHeaderProps {
   screen: Screen
-  link: LinkState | null
+  version: string
   onOpenSettings: () => void
   onBack: () => void
 }
@@ -29,16 +33,20 @@ function BackIcon() {
 
 /**
  * Shell header. Home keeps the wordmark and adds the settings button in the far
- * right slot; the settings screen swaps the wordmark for a back button and the
- * screen title, so the header height never changes between screens.
+ * right slot; every other screen swaps the wordmark for a back button and the
+ * screen title, so the header height never changes between screens. The app
+ * version sits next to the gear as quiet mono text — no chip, so nothing
+ * competes with the only control in the header.
  */
-export default function AppHeader({ screen, link, onOpenSettings, onBack }: AppHeaderProps) {
-  const connected = Boolean(link?.connected)
-  const status = connected ? `helper · ${link?.helperVersion ?? 'connected'}` : 'helper недоступен'
-
+export default function AppHeader({ screen, version, onOpenSettings, onBack }: AppHeaderProps) {
   return (
     <header className="app-header">
-      {screen === 'settings' ? (
+      {screen === 'home' ? (
+        <div className="brand">
+          <img className="brand-icon" src={icon} alt="" aria-hidden="true" />
+          SenBoost
+        </div>
+      ) : (
         <div className="header-lead">
           <button
             type="button"
@@ -49,19 +57,13 @@ export default function AppHeader({ screen, link, onOpenSettings, onBack }: AppH
           >
             <BackIcon />
           </button>
-          <span className="header-title">Настройки</span>
-        </div>
-      ) : (
-        <div className="brand">
-          <img className="brand-icon" src={icon} alt="" aria-hidden="true" />
-          SenBoost
+          <span className="header-title">{SCREEN_TITLE[screen]}</span>
         </div>
       )}
 
       <div className="header-actions">
-        <span className="chip" data-connected={connected ? 'true' : 'false'} aria-label={status} title={status}>
-          <span className="chip-dot" aria-hidden="true" />
-          <span className="chip-text">{status}</span>
+        <span className="app-version" title={`SenBoost ${version}`}>
+          v{version}
         </span>
         {screen === 'home' ? (
           <button

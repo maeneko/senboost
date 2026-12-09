@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the application version reported to the UI and installer.
-const Version = "0.1.0"
+const Version = "1.0.0"
 
 // UniqueIDs for single-instance detection.
 const (
@@ -123,7 +123,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 
 	uniqueID := uniqueIDHome
 	url := "/"
-	width, height := 440, 660
+	width, height := 520, 520
 	title := "SenBoost"
 	resizable := true
 	if opts.setup {
@@ -179,7 +179,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		Width:            width,
 		Height:           height,
 		MinWidth:         360,
-		MinHeight:        560,
+		MinHeight:        470,
 		DisableResize:    !resizable,
 		BackgroundColour: application.NewRGB(250, 246, 240),
 		URL:              url,

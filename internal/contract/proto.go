@@ -16,7 +16,7 @@ import "time"
 const ProtocolVersion = 1
 
 // HelperVersion is the skeleton build version reported by hello/status.
-const HelperVersion = "0.1.0"
+const HelperVersion = "1.0.0"
 
 // Command names.
 const (

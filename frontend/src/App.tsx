@@ -7,7 +7,14 @@ import {
 import AppHeader, { type Screen } from './components/app-header'
 import HomeScreen from './screens/home'
 import SettingsScreen from './screens/settings'
-import { errorText } from './lib/engine-text'
+import StrategiesScreen from './screens/strategies'
+import { errorText, humanError } from './lib/engine-text'
+import { demoEngine, demoLink } from './lib/demo'
+
+/* Shown when the service sends a technical string (or nothing) instead of a
+   human phrase; the original text stays in the log. */
+const ENGINE_FALLBACK = 'Обход не запустился: движок завершился с ошибкой.'
+const REQUEST_FALLBACK = 'Не удалось связаться со службой SenBoost.'
 import {
   type Diagnostics,
   type EngineStatus,
@@ -26,6 +33,8 @@ import {
 export default function App() {
   const [screen, setScreen] = useState<Screen>('home')
   const [status, setStatus] = useState<EngineStatus | null>(null)
+  /* The helper link drives the «нет связи» notice; the header itself shows the
+     app version, so nothing else reads it. */
   const [link, setLink] = useState<LinkState | null>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [error, setError] = useState<string>('')
@@ -35,7 +44,7 @@ export default function App() {
   const [closeToTray, setCloseToTray] = useState(true)
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [trayAvailable, setTrayAvailable] = useState(false)
-  const [version, setVersion] = useState('0.1.0')
+  const [version, setVersion] = useState('1.0.0')
 
   useEffect(() => {
     let alive = true
@@ -92,7 +101,11 @@ export default function App() {
 
   const running = status?.state === 'on'
   const transitional = status?.state === 'starting' || status?.state === 'stopping'
-  const state = status?.state ?? 'off'
+  const state = demoEngine ? 'error' : status?.state ?? 'off'
+  const engineError =
+    state === 'error' ? humanError(status?.error, ENGINE_FALLBACK) || ENGINE_FALLBACK : ''
+  const shownError = humanError(error, REQUEST_FALLBACK)
+  const linkDown = demoLink || link?.connected === false
 
   const toggleEngine = useCallback(async () => {
     if (busy || transitional) return
@@ -113,9 +126,25 @@ export default function App() {
   const chooseStrategy = useCallback(async (id: string) => {
     setStrategy(id)
     setError('')
+    setScreen('home')
     try {
       const next = await EngineService.SetStrategy(id)
       setStatus(next as unknown as EngineStatus)
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }, [])
+
+  /* «Повторить» on the «нет связи» notice: ask the helper for a fresh snapshot;
+     a live answer also restores the link state. */
+  const retryLink = useCallback(async () => {
+    setError('')
+    try {
+      const diag = (await EngineService.Diagnostics()) as unknown as Diagnostics
+      setStatus(diag.status)
+      setLink(diag.link)
+      if (diag.status?.strategyId) setStrategy(diag.status.strategyId)
+      setLogs((diag.logs ?? []).slice(-200))
     } catch (err) {
       setError(errorText(err))
     }
@@ -162,7 +191,7 @@ export default function App() {
 
       <AppHeader
         screen={screen}
-        link={link}
+        version={version}
         onOpenSettings={() => setScreen('settings')}
         onBack={() => setScreen('home')}
       />
@@ -174,15 +203,29 @@ export default function App() {
           busy={busy}
           strategy={strategy}
           strategies={strategies}
-          error={error}
+          error={shownError}
+          engineError={engineError}
+          linkDown={linkDown}
           onToggle={() => void toggleEngine()}
-          onStrategy={(id) => void chooseStrategy(id)}
+          onOpenStrategies={() => setScreen('strategies')}
+          onRetryLink={() => void retryLink()}
         />
-      ) : (
+      ) : null}
+
+      {screen === 'strategies' ? (
+        <StrategiesScreen
+          strategies={strategies}
+          strategy={strategy}
+          running={running}
+          onChoose={(id) => void chooseStrategy(id)}
+        />
+      ) : null}
+
+      {screen === 'settings' ? (
         <SettingsScreen
           state={state}
           version={version}
-          error={error}
+          error={shownError}
           trayAvailable={trayAvailable}
           closeToTray={closeToTray}
           launchAtLogin={launchAtLogin}
@@ -192,7 +235,7 @@ export default function App() {
           onLaunchAtLogin={() => void toggleLaunchAtLogin()}
           onEngineAutoStart={() => void toggleEngineAutoStart()}
         />
-      )}
+      ) : null}
     </div>
   )
 }

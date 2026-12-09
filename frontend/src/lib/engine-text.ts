@@ -27,12 +27,44 @@ export const POWER_LABEL: Record<EngineState, string> = {
   error: 'Включить обход заново',
 }
 
+/** Russian plural picker: 1 профиль, 2 профиля, 5 профилей. */
+export function plural(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  if (mod10 === 1 && mod100 !== 11) return one
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few
+  return many
+}
+
+/** Caption above the strategy list: "24 стратегии". */
+export function strategyCount(count: number): string {
+  return `${count} ${plural(count, 'стратегия', 'стратегии', 'стратегий')}`
+}
+
 export function errorText(error: unknown): string {
   if (typeof error === 'string') return error
   if (error && typeof error === 'object' && 'message' in error) {
     return String((error as { message: unknown }).message)
   }
   return 'Не удалось выполнить запрос к helper'
+}
+
+/* Anything that smells like transport detail — a dial error, a socket path, a
+   refused connection — belongs in the log, not on screen. */
+const TECHNICAL = /dial |connection refused|connect:|socket|\.sock|unix|rpc error|EOF|timeout|timed out|\/Users\/|\/var\/|[A-Za-z]:\\/i
+
+/**
+ * A phrase to show for a failure. Human text from the service passes through;
+ * technical text is replaced with the caller's phrase and logged instead.
+ */
+export function humanError(raw: string | undefined, fallback: string): string {
+  const text = (raw ?? '').trim()
+  if (!text) return ''
+  if (TECHNICAL.test(text)) {
+    console.warn('[senboost] technical error (log only):', text)
+    return fallback
+  }
+  return text
 }
 
 export function formatTime(iso?: string): string {

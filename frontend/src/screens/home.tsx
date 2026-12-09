@@ -1,4 +1,6 @@
 import PowerButton from '../components/power-button'
+import ErrorNotice from '../components/error-notice'
+import { ChevronIcon, ZapIcon } from '../components/icons'
 import { POWER_LABEL, STATE_LABEL, formatTime } from '../lib/engine-text'
 import type { EngineState, EngineStatus, StrategyInfo } from '../types'
 
@@ -9,8 +11,11 @@ interface HomeScreenProps {
   strategy: string
   strategies: StrategyInfo[]
   error: string
+  engineError: string
+  linkDown: boolean
   onToggle: () => void
-  onStrategy: (id: string) => void
+  onOpenStrategies: () => void
+  onRetryLink: () => void
 }
 
 export default function HomeScreen({
@@ -20,8 +25,11 @@ export default function HomeScreen({
   strategy,
   strategies,
   error,
+  engineError,
+  linkDown,
   onToggle,
-  onStrategy,
+  onOpenStrategies,
+  onRetryLink,
 }: HomeScreenProps) {
   const transitional = state === 'starting' || state === 'stopping'
   const currentID = status?.strategyId || strategy
@@ -29,6 +37,18 @@ export default function HomeScreen({
 
   return (
     <main className="screen">
+      {linkDown ? (
+        <ErrorNotice
+          message="Служба SenBoost не отвечает. Обход не управляется."
+          code="helper-unreachable"
+          action={{ label: 'Повторить', onClick: onRetryLink }}
+        />
+      ) : null}
+      {/* One reason per notice: while the link is down, its notice already says
+          everything, and the raw dial error would only repeat it. */}
+      {!linkDown && engineError ? <ErrorNotice message={engineError} code="engine-failed" /> : null}
+      {!linkDown && error ? <ErrorNotice message={error} /> : null}
+
       <section className="card" aria-labelledby="status-title">
         <div>
           <p className="eyebrow">Движок</p>
@@ -39,10 +59,6 @@ export default function HomeScreen({
 
         <dl className="meta-grid">
           <div>
-            <dt>Бэкенд</dt>
-            <dd>{status?.backend ?? '—'}</dd>
-          </div>
-          <div>
             <dt>Стратегия</dt>
             <dd>{currentName || '—'}</dd>
           </div>
@@ -50,15 +66,10 @@ export default function HomeScreen({
             <dt>Запущен</dt>
             <dd className="mono">{formatTime(status?.startedAt)}</dd>
           </div>
-          <div>
-            <dt>PID движка</dt>
-            <dd className="mono">{status?.enginePid ? status.enginePid : '—'}</dd>
-          </div>
         </dl>
+      </section>
 
-        {status?.error ? <p className="error-text">{status.error}</p> : null}
-        {error ? <p className="error-text">{error}</p> : null}
-
+      <section className="card" aria-label="Управление обходом">
         <div className="power-actions">
           <PowerButton
             state={state}
@@ -66,21 +77,20 @@ export default function HomeScreen({
             onClick={onToggle}
             label={POWER_LABEL[state]}
           />
-          <div className="strategy-select">
-            <select
-              className="select select-block"
-              aria-label="Стратегия"
-              value={strategy}
-              onChange={(event) => onStrategy(event.target.value)}
-            >
-              {strategies.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-            <span className="select-chevron" aria-hidden="true" />
-          </div>
+          <button
+            type="button"
+            className="strategy-row strategy-current"
+            onClick={onOpenStrategies}
+            aria-label={`Стратегия: ${currentName || 'не выбрана'}`}
+          >
+            <span className="strategy-icon" aria-hidden="true">
+              <ZapIcon />
+            </span>
+            <span className="strategy-name">{currentName || 'Не выбрана'}</span>
+            <span className="strategy-chevron" aria-hidden="true">
+              <ChevronIcon />
+            </span>
+          </button>
         </div>
       </section>
     </main>

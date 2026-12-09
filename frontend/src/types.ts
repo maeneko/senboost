@@ -63,4 +63,5 @@ export interface SetupModeInfo {
 export interface StrategyInfo {
   id: string
   name: string
+  profiles: number
 }

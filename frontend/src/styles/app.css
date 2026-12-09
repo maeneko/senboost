@@ -19,8 +19,7 @@ body {
 }
 
 button,
-input,
-select {
+input {
   font: inherit;
   color: inherit;
 }
@@ -167,7 +166,10 @@ a:hover {
   border: 1px solid var(--outline-variant);
   border-radius: var(--radius-card);
   padding: var(--space-6);
-  box-shadow: var(--elevation-1);
+  /* No elevation: the cards are told apart from the page by tone and the 1px
+     outline (design.md §1). Cards never shrink: when the window is shorter
+     than the content, the screen scrolls instead of squeezing them. */
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -256,8 +258,7 @@ a:hover {
   background: color-mix(in srgb, var(--primary) calc(var(--state-hover) * 100%), var(--surface-card));
 }
 
-.btn:focus-visible,
-.select:focus-visible {
+.btn:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -285,44 +286,192 @@ a:hover {
   cursor: default;
 }
 
-.select {
-  min-height: 40px;
-  border: 1px solid var(--outline);
-  border-radius: var(--radius-pill);
-  background: var(--surface-container-lowest);
-  padding: 0 var(--space-4);
-  cursor: pointer;
-  appearance: none;
-  -webkit-appearance: none;
-}
+/* ── Strategy rows ──
+   One row shape for the home control and the picker list: a round icon, the
+   strategy name, a trailing slot (chevron or check). One line each, so the row
+   stays compact; the picker keeps the 44px icon from the reference list. */
 
-.select-block {
-  width: 100%;
-}
-
-/* Chevron for the native-less select: two borders turned 45°. */
-.strategy-select {
+.strategy-row {
   position: relative;
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-inner);
+  background: transparent;
+  color: var(--on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
 }
 
-.strategy-select .select {
-  padding-right: var(--space-8);
+.strategy-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: var(--shape-full);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
 }
 
-.select-chevron {
+.strategy-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.strategy-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--body-large-size);
+  line-height: var(--body-large-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.strategy-mark,
+.strategy-chevron {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.strategy-mark .icon {
+  width: 22px;
+  height: 22px;
+  color: var(--primary);
+}
+
+.strategy-chevron .icon {
+  width: 20px;
+  height: 20px;
+  color: var(--on-surface-muted);
+}
+
+/* Chosen row: a tonal layer plus the check; hover only ever touches the others. */
+.strategy-row[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+@media (hover: hover) {
+  .strategy-row[aria-pressed='false']:hover {
+    background: color-mix(in srgb, var(--on-surface) 8%, transparent);
+  }
+}
+
+.strategy-row:active {
+  background: color-mix(in srgb, var(--on-surface) 12%, transparent);
+}
+
+.strategy-row:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+/* Home control: the same row on a tonal fill, closed by a border so it reads
+   as a control inside the status card. */
+.strategy-current {
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-inner);
+  background: var(--surface-container-low);
+}
+
+.strategy-current .strategy-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .strategy-current:hover {
+    background: color-mix(in srgb, var(--on-surface) 8%, var(--surface-container-low));
+  }
+}
+
+.strategy-current:active {
+  background: color-mix(in srgb, var(--on-surface) 12%, var(--surface-container-low));
+}
+
+/* Picker screen: caption, one scrolling card of rows, restart hint. */
+.list-caption {
+  margin: 0;
+  padding-inline: var(--space-1);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--on-surface-muted);
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+}
+
+.list-caption strong {
+  color: var(--on-surface);
+  font-weight: var(--weight-medium);
+}
+
+.card-list {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  padding: var(--space-2);
+  gap: 0;
+  overflow: hidden;
+}
+
+.strategy-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+}
+
+/* Divider between rows, inset the way a list rule sits inside the card. */
+.strategy-row + .strategy-row::before {
+  content: '';
   position: absolute;
-  top: 50%;
+  top: 0;
+  left: var(--space-4);
   right: var(--space-4);
-  width: 8px;
-  height: 8px;
-  margin-top: -6px;
-  border-right: 1.5px solid var(--on-surface-muted);
-  border-bottom: 1.5px solid var(--on-surface-muted);
-  transform: rotate(45deg);
-  pointer-events: none;
+  height: 1px;
+  background: var(--outline-variant);
 }
 
+.list-hint {
+  margin: 0;
+  padding-inline: var(--space-1);
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.list-empty {
+  padding: var(--space-4);
+}
+
+/* Header version: quiet mono text, no capsule, so the gear stays the only
+   control up there. It stays text at any width — nothing shrinks to a dot. */
+.app-version {
+  font-family: var(--mono);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  color: var(--on-surface-muted);
+  white-space: nowrap;
+}
+
+/* Neutral chip (setup screen: platform name). */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -335,34 +484,81 @@ a:hover {
   color: var(--status-neutral-fg);
 }
 
-.chip-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--shape-full);
-  background: var(--status-neutral-dot);
+/* ── Error notice ──
+   One line of text plus the fixed support code as a small mono chip, one text
+   action on the right. Deliberately low: an error is a sentence, not a panel. */
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-inner);
+  background: var(--error-container);
+  color: var(--on-error-container);
 }
 
-.chip-text {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.notice-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
 }
 
-/* Narrower than the default window: the chip keeps the dot only (the status
-   stays available through its accessible name and title). */
-@media (max-width: 399px) {
-  .chip-text {
-    display: none;
+/* The chip is the code itself: mono, quiet tonal fill, click copies it. */
+.notice-code {
+  display: inline-block;
+  padding: 1px var(--space-2);
+  border: 0;
+  border-radius: var(--shape-small);
+  background: color-mix(in srgb, var(--on-error-container) 12%, transparent);
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  vertical-align: 1px;
+  cursor: pointer;
+  user-select: all;
+}
+
+.notice-code:hover {
+  background: color-mix(in srgb, var(--on-error-container) 18%, transparent);
+}
+
+.notice-code:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.notice-action {
+  flex: none;
+  align-self: center;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  font-size: var(--label-large-size);
+  line-height: var(--label-large-line);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+@media (hover: hover) {
+  .notice-action:hover {
+    background: color-mix(in srgb, var(--on-error-container) 8%, transparent);
   }
 }
 
-.chip[data-connected='true'] {
-  background: var(--status-ok-bg);
-  color: var(--status-ok-fg);
+.notice-action:active {
+  background: color-mix(in srgb, var(--on-error-container) 12%, transparent);
 }
 
-.chip[data-connected='true'] .chip-dot {
-  background: var(--status-ok-dot);
+.notice-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 /* Journal inside the settings card: takes the remaining height and scrolls on
@@ -397,16 +593,6 @@ a:hover {
 .empty {
   margin: 0;
   color: var(--on-surface-muted);
-  font-size: var(--body-small-size);
-  line-height: var(--body-small-line);
-}
-
-.error-text {
-  margin: 0;
-  color: var(--danger-text);
-  background: var(--error-container);
-  border-radius: var(--radius-inner);
-  padding: var(--space-3) var(--space-4);
   font-size: var(--body-small-size);
   line-height: var(--body-small-line);
 }

@@ -11,8 +11,9 @@ import (
 
 // StrategyInfo is one entry of the strategy picker.
 type StrategyInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Profiles int    `json:"profiles"`
 }
 
 // EngineService is bound to the home screen.
@@ -24,12 +25,19 @@ type EngineService struct {
 func NewEngineService(deps Deps) *EngineService { return &EngineService{deps: deps} }
 
 // Strategies lists the built-in Flowseal strategies for the strategy picker.
-// The UI shows Name and submits ID.
+// The UI shows Name and submits ID; Profiles is the number of winws2 profiles
+// (--new blocks) in the strategy, shown as a secondary line in the picker.
 func (s *EngineService) Strategies() []StrategyInfo {
 	all := strategies.All()
 	out := make([]StrategyInfo, len(all))
 	for i, strategy := range all {
-		out[i] = StrategyInfo{ID: strategy.ID, Name: strategy.Name}
+		profiles := 1
+		for _, arg := range strategy.Args {
+			if arg == "--new" {
+				profiles++
+			}
+		}
+		out[i] = StrategyInfo{ID: strategy.ID, Name: strategy.Name, Profiles: profiles}
 	}
 	return out
 }

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import icon from '../assets/senboost-icon.png'
 import { Events } from '@wailsio/runtime'
 import { SetupService } from '../../bindings/github.com/maeneko/senboost/internal/app/services'
+import ErrorNotice from '../components/error-notice'
+import { humanError } from '../lib/engine-text'
+import { DEMO_SETUP_ERROR, demoSetup } from '../lib/demo'
 import type { SetupModeInfo, SetupProgress } from '../types'
 
 const STEPS = [
@@ -124,7 +127,13 @@ export default function SetupScreen() {
         </div>
         <p className="setup-message">{progress?.message ?? 'Готово к установке'}</p>
 
-        {error ? <p className="error-text">{error}</p> : null}
+        {error || demoSetup ? (
+          <ErrorNotice
+            message={(demoSetup ? DEMO_SETUP_ERROR : humanError(error, 'Установка не удалась.'))}
+            code="setup-failed"
+            action={{ label: 'Повторить', onClick: () => void install() }}
+          />
+        ) : null}
         {installed ? <p className="setup-note">Готово. Helper установлен, служба зарегистрирована.</p> : null}
 
         {mode ? (
