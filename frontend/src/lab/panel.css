@@ -1,0 +1,310 @@
+/* Lab control panel. Deliberately self-contained: no app tokens, no cascade
+   into the iframe. The preview keeps the real app's own styles. */
+
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #1f2328;
+  background: #eceef2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #eceef2;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.lab {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.lab-panel {
+  height: 100vh;
+  overflow: auto;
+  padding: 22px 20px 28px;
+  background: #f8f9fa;
+  border-right: 1px solid #dce0e5;
+}
+
+.lab-brand h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.lab-brand p {
+  margin: 4px 0 0;
+  color: #69707a;
+  font-size: 12px;
+}
+
+.lab-group {
+  margin-top: 22px;
+}
+
+.lab-group h2 {
+  margin: 0 0 8px;
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lab-group .seg + .seg {
+  margin-top: 8px;
+}
+
+.seg {
+  display: flex;
+  padding: 3px;
+  border: 1px solid #d5dae0;
+  border-radius: 9px;
+  background: #eef0f3;
+  gap: 3px;
+}
+
+.seg button,
+.engine-grid button,
+.lab-button {
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.seg button {
+  flex: 1;
+  padding: 6px 8px;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.seg button[data-active='true'] {
+  border-color: #cfd5dc;
+  background: #fff;
+  color: #111827;
+  box-shadow: 0 1px 2px rgb(17 24 39 / 0.08);
+}
+
+.engine-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.engine-grid button {
+  padding: 8px 4px;
+  border-color: #d5dae0;
+  background: #fff;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.engine-grid button[data-active='true'] {
+  border-color: #1f2937;
+  background: #1f2937;
+  color: #f9fafb;
+}
+
+.lab-select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d5dae0;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+}
+
+.lab-hint {
+  margin: 7px 0 0;
+  color: #7a818b;
+  font-size: 11px;
+}
+
+.lab-actions {
+  display: grid;
+  gap: 7px;
+}
+
+.lab-button {
+  padding: 8px 10px;
+  border-color: #d5dae0;
+  background: #fff;
+  color: #1f2328;
+  font-size: 12px;
+  font-weight: 550;
+  text-align: left;
+}
+
+.lab-button:hover:not(:disabled),
+.engine-grid button:hover:not(:disabled),
+.seg button:hover:not(:disabled) {
+  border-color: #b9c0c9;
+}
+
+button:disabled,
+select:disabled,
+input:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.lab-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.lab-check input {
+  accent-color: #1f2937;
+}
+
+.lab-snapshot {
+  padding: 14px;
+  border: 1px solid #dce0e5;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.lab-snapshot h2 {
+  margin-top: 0;
+}
+
+.lab-snapshot dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.lab-snapshot dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lab-snapshot dt {
+  color: #7a818b;
+}
+
+.lab-snapshot dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.lab-state[data-state='on'] {
+  color: #2f6b21;
+}
+
+.lab-state[data-state='starting'],
+.lab-state[data-state='stopping'] {
+  color: #8a5a00;
+}
+
+.lab-state[data-state='error'] {
+  color: #a12a1c;
+}
+
+.mono {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.lab-error {
+  margin: 10px 0 0;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: #fff0ee;
+  color: #a12a1c;
+  font-size: 11px;
+}
+
+.lab-logs {
+  max-height: 92px;
+  margin: 10px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: 7px;
+  background: #f3f4f6;
+  color: #4b5563;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.lab-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 100vh;
+  padding: 32px;
+}
+
+.lab-stage {
+  overflow: hidden;
+  border: 1px solid #cfd5dc;
+  border-radius: 10px;
+  background: #faf6f0;
+  box-shadow: 0 16px 44px rgb(17 24 39 / 0.16);
+}
+
+.lab-stage iframe {
+  display: block;
+  border: 0;
+  background: #faf6f0;
+}
+
+.lab-caption {
+  margin: 0;
+  color: #6b7280;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+@media (max-width: 880px) {
+  .lab {
+    grid-template-columns: 1fr;
+  }
+
+  .lab-panel {
+    height: auto;
+    border-right: 0;
+    border-bottom: 1px solid #dce0e5;
+  }
+
+  .lab-preview {
+    min-height: 0;
+    padding: 24px 16px 40px;
+  }
+}

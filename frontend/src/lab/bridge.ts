@@ -1,0 +1,109 @@
+// postMessage bridge that lives inside the preview iframe.
+//
+// When index.html/setup.html is opened as `/…?lab=1` inside the lab panel, this
+// module listens for control commands from the parent and answers with a state
+// snapshot after every change. It is a no-op when the app is opened directly
+// or in a normal build.
+
+import type {
+  LabCommand,
+  LabEngineCommand,
+  LabPage,
+  LabSnapshot,
+  LabSnapshotMessage,
+  LabTheme,
+} from './protocol'
+import { LAB_CHANNEL } from './protocol'
+
+export interface LabController {
+  snapshot(): LabSnapshot
+  setLink(connected: boolean): void
+  setEngine(command: LabEngineCommand): void
+  setStrategy(id: string): void
+  addLog(line?: string): void
+  setSetupFail(enabled: boolean): void
+}
+
+let controller: LabController | null = null
+let parentWindow: Window | null = null
+let installed = false
+
+export function labMode(): boolean {
+  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('lab') === '1'
+}
+
+function currentPage(): LabPage {
+  return window.location.pathname.endsWith('setup.html') ? 'setup' : 'index'
+}
+
+export function applyTheme(theme: LabTheme): void {
+  const root = document.documentElement
+  root.dataset.theme = theme
+  root.style.colorScheme = theme
+}
+
+function handleMessage(event: MessageEvent): void {
+  if (!controller || !parentWindow) return
+  if (event.source !== parentWindow) return
+  if (event.origin !== window.location.origin) return
+
+  const command = event.data as Partial<LabCommand> | null
+  if (!command || command.channel !== LAB_CHANNEL || typeof command.type !== 'string') return
+
+  switch (command.type) {
+    case 'lab:set-link':
+      controller.setLink(Boolean(command.connected))
+      break
+    case 'lab:set-engine':
+      controller.setEngine(command.state as LabEngineCommand)
+      break
+    case 'lab:set-strategy':
+      if (typeof command.id === 'string') controller.setStrategy(command.id)
+      break
+    case 'lab:set-theme':
+      applyTheme(command.theme === 'dark' ? 'dark' : 'light')
+      break
+    case 'lab:add-log':
+      controller.addLog(typeof command.line === 'string' ? command.line : undefined)
+      break
+    case 'lab:set-setup-fail':
+      controller.setSetupFail(Boolean(command.enabled))
+      break
+    case 'lab:snapshot-request':
+      publishSnapshot()
+      break
+    default:
+      break
+  }
+}
+
+/**
+ * Wires the mock services to the parent panel. Called once from services.ts.
+ * Opens no channel when the page is standalone (opened outside the panel).
+ */
+export function installLabBridge(next: LabController): void {
+  controller = next
+  if (!labMode()) return
+
+  // Keep a deterministic theme attribute even when the page is opened by hand.
+  if (!document.documentElement.dataset.theme) applyTheme('light')
+
+  if (installed || window.parent === window) return
+  installed = true
+  parentWindow = window.parent
+  window.addEventListener('message', handleMessage)
+
+  // The panel asks for a snapshot on iframe load; sending one immediately saves
+  // a round trip if the parent listener is already attached.
+  publishSnapshot()
+}
+
+export function publishSnapshot(): void {
+  if (!installed || !controller || !parentWindow) return
+  const message: LabSnapshotMessage = {
+    channel: LAB_CHANNEL,
+    type: 'lab:snapshot',
+    snapshot: { ...controller.snapshot(), page: currentPage() },
+  }
+  parentWindow.postMessage(message, window.location.origin)
+}
