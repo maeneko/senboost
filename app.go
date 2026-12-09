@@ -129,7 +129,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	if opts.setup {
 		uniqueID = uniqueIDSetup
 		url = "/setup.html"
-		width, height = 420, 880
+		width, height = 420, 300
 		title = "SenBoost — установка"
 		resizable = false
 	}
@@ -174,12 +174,16 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		}
 	})
 
+	minWidth, minHeight := 360, 470
+	if opts.setup {
+		minWidth, minHeight = width, height
+	}
 	windowOptions := application.WebviewWindowOptions{
 		Title:            title,
 		Width:            width,
 		Height:           height,
-		MinWidth:         360,
-		MinHeight:        470,
+		MinWidth:         minWidth,
+		MinHeight:        minHeight,
 		DisableResize:    !resizable,
 		BackgroundColour: application.NewRGB(250, 246, 240),
 		URL:              url,

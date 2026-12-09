@@ -471,19 +471,6 @@ a:hover {
   white-space: nowrap;
 }
 
-/* Neutral chip (setup screen: platform name). */
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  border-radius: var(--radius-pill);
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--label-medium-size);
-  line-height: var(--label-medium-line);
-  background: var(--status-neutral-bg);
-  color: var(--status-neutral-fg);
-}
-
 /* ── Error notice ──
    One line of text plus the fixed support code as a small mono chip, one text
    action on the right. Deliberately low: an error is a sentence, not a panel. */
@@ -683,7 +670,10 @@ a:hover {
   line-height: var(--body-small-line);
 }
 
-/* ── Setup screen ── */
+/* ── Setup screen ──
+   A 420×320 window: brand, one progress bar with a status line, then actions.
+   Everything between the header and the buttons is vertically centred, so the
+   screen holds up at any window height without leaving a hole. */
 
 .setup-shell {
   max-width: 420px;
@@ -694,75 +684,18 @@ a:hover {
   gap: var(--space-5);
   padding: var(--space-6);
   padding-top: calc(var(--titlebar-inset, 0px) + var(--space-6));
+  /* The bar sits just above the button; the window edge inset keeps the button
+     clear of the rounded corners and of the home indicator. */
+  padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
 }
 
-.setup-hero {
+/* Header on top, everything else pushed down in one stack: notice, status,
+   bar, button. The empty space between them is deliberate. */
+.setup-bottom {
+  margin-top: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-}
-
-.setup-hero h1 {
-  margin: 0;
-  font-size: var(--headline-small-size);
-  line-height: var(--headline-small-line);
-  font-weight: var(--weight-medium);
-}
-
-.setup-hero p {
-  margin: 0;
-  color: var(--on-surface-muted);
-  font-size: var(--body-medium-size);
-  line-height: var(--body-medium-line);
-}
-
-.steps {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.step {
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-inner);
-  background: var(--surface-sunken);
-  color: var(--on-surface-muted);
-  font-size: var(--body-medium-size);
-  line-height: var(--body-medium-line);
-}
-
-.step-index {
-  width: 22px;
-  height: 22px;
-  flex: none;
-  border-radius: var(--shape-full);
-  display: grid;
-  place-items: center;
-  background: var(--surface-card);
-  border: 1px solid var(--outline);
-  font-size: var(--label-medium-size);
-}
-
-.step[data-active='true'] {
-  background: var(--primary-container);
-  color: var(--on-primary-container);
-}
-
-.step[data-done='true'] {
-  background: var(--status-ok-bg);
-  color: var(--status-ok-fg);
-}
-
-.step[data-done='true'] .step-index {
-  background: var(--status-ok-dot);
-  border-color: var(--status-ok-dot);
-  color: var(--on-primary);
 }
 
 .progress {
@@ -779,12 +712,21 @@ a:hover {
   transition: width var(--duration-medium2) var(--ease-emphasized-decelerate);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill {
+    transition: none;
+  }
+}
+
 .setup-message {
-  min-height: 20px;
   margin: 0;
   color: var(--on-surface-muted);
   font-size: var(--body-small-size);
   line-height: var(--body-small-line);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .setup-note {

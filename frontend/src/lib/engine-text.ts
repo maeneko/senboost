@@ -67,6 +67,27 @@ export function humanError(raw: string | undefined, fallback: string): string {
   return text
 }
 
+/* The installer fails inside a privileged helper, so its text arrives as raw
+   English with absolute paths. Only these three phrases ever reach the screen;
+   the original line goes to the log. */
+const SETUP_WRITE_DENIED =
+  /not writable|permission denied|operation not permitted|read-only file system|EACCES|EPERM/i
+const SETUP_HELPER_MISSING = /senboost-helper (не найден|not found)|no such file or directory|locate helper executable/i
+
+export const SETUP_WRITE_HINT =
+  'Нет прав на запись в каталог установки. Запустите установщик от администратора.'
+export const SETUP_HELPER_HINT = 'Не найден компонент службы. Переустановите приложение.'
+export const SETUP_FALLBACK = 'Установка не удалась. Попробуйте ещё раз.'
+
+/** Human phrase for an install failure; the raw text stays in the log. */
+export function setupError(raw: string | undefined): string {
+  const text = (raw ?? '').trim()
+  if (text) console.warn('[senboost] setup error (log only):', text)
+  if (SETUP_WRITE_DENIED.test(text)) return SETUP_WRITE_HINT
+  if (SETUP_HELPER_MISSING.test(text)) return SETUP_HELPER_HINT
+  return SETUP_FALLBACK
+}
+
 export function formatTime(iso?: string): string {
   if (!iso) return '—'
   const date = new Date(iso)
