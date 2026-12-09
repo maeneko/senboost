@@ -94,6 +94,36 @@ tasks:
       DOCKER_MOUNTS:
         sh: 'wails3 tool docker-mounts'
 
+  build:helper:
+    summary: Builds the privileged helper for Windows
+    dir: '{{.ROOT_DIR}}'
+    cmds:
+      - go build -trimpath -buildvcs=false -ldflags="-w -s" -o "{{.BIN_DIR}}/senboost-helper.exe" ./cmd/senboost-helper
+    env:
+      GOOS: windows
+      CGO_ENABLED: '0'
+      GOARCH: '{{.ARCH | default ARCH}}'
+
+  stage:
+    summary: Assembles stage/windows for the self-extracting installer
+    dir: '{{.ROOT_DIR}}'
+    deps:
+      - task: build
+      - task: build:helper
+    cmds:
+      - node scripts/stage-windows.mjs
+
+  package:sfx:
+    summary: Builds the silent self-extracting SenBoost-Setup.exe
+    deps:
+      - task: stage
+    dir: build/windows/nsis
+    cmds:
+      - cmd: makensis "/DSFX_STAGE={{.ROOT_DIR}}/stage/windows" sfx.nsi
+        platforms: [windows]
+      - cmd: echo "makensis is Windows-only; stage/windows is assembled, run package:sfx on Windows to produce SenBoost-Setup.exe"
+        platforms: [darwin, linux]
+
   package:
     summary: Packages the application
     cmds:

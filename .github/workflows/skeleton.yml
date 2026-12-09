@@ -119,6 +119,36 @@ jobs:
         shell: bash
         run: bash scripts/check-layers.sh
 
+      # The SFX carries the GUI, the helper and the zapret2 engine. Setup looks
+      # for assets/ next to the GUI binary, so the stage script is the only
+      # place that decides the payload layout.
+      - name: Fetch zapret2 engine assets
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node scripts/fetch-zapret2.mjs
+
+      - name: Build Windows helper
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GOOS: windows
+          CGO_ENABLED: "0"
+        run: go build -trimpath -buildvcs=false -ldflags="-w -s" -o bin/senboost-helper.exe ./cmd/senboost-helper
+
+      - name: Stage Windows installer payload
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node scripts/stage-windows.mjs
+
+      - name: Build self-extracting installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          makensis="/c/Program Files (x86)/NSIS/makensis.exe"
+          if [ ! -x "$makensis" ]; then makensis=makensis; fi
+          "$makensis" "/DSFX_STAGE=$GITHUB_WORKSPACE/stage/windows" build/windows/nsis/sfx.nsi
+
       # The helper must be listening before --smoke can dial it. The command is
       # still being stabilised by the helper track, so this step is advisory.
       - name: Smoke test helper (advisory)
@@ -158,6 +188,7 @@ jobs:
           path: |
             bin/
             build/windows/nsis/*-installer.exe
+            build/windows/nsis/SenBoost-Setup.exe
 
   # GTK4 is not the shipping backend yet. This job tracks upstream Wails and
   # distro readiness and must not block the skeleton.
