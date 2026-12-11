@@ -1,8 +1,15 @@
+import { useState } from 'react'
 import PowerButton from '../components/power-button'
 import ErrorNotice from '../components/error-notice'
 import { ChevronIcon, ZapIcon } from '../components/icons'
 import { POWER_LABEL, STATE_LABEL, formatTime } from '../lib/engine-text'
 import type { EngineState, EngineStatus, StrategyInfo } from '../types'
+
+interface Notice {
+  message: string
+  code?: string
+  action?: { label: string; onClick: () => void }
+}
 
 interface HomeScreenProps {
   state: EngineState
@@ -35,19 +42,36 @@ export default function HomeScreen({
   const currentID = status?.strategyId || strategy
   const currentName = strategies.find((item) => item.id === currentID)?.name ?? currentID
 
+  /* One notice at a time, with the reason that explains the most. It floats
+     over the status card, so the cards and buttons never move. */
+  const [dismissed, setDismissed] = useState('')
+  let notice: Notice | null = null
+  if (linkDown) {
+    notice = {
+      message: 'Служба SenBoost не отвечает. Обход не управляется.',
+      code: 'helper-unreachable',
+      action: {
+        label: 'Повторить',
+        onClick: () => {
+          setDismissed('')
+          onRetryLink()
+        },
+      },
+    }
+  } else if (engineError) {
+    notice = { message: engineError, code: 'engine-failed' }
+  } else if (error) {
+    notice = { message: error }
+  }
+  const shown = notice && notice.message !== dismissed ? notice : null
+
   return (
     <main className="screen">
-      {linkDown ? (
-        <ErrorNotice
-          message="Служба SenBoost не отвечает. Обход не управляется."
-          code="helper-unreachable"
-          action={{ label: 'Повторить', onClick: onRetryLink }}
-        />
+      {shown ? (
+        <div className="notice-overlay notice-overlay-top">
+          <ErrorNotice {...shown} onClose={() => setDismissed(shown.message)} />
+        </div>
       ) : null}
-      {/* One reason per notice: while the link is down, its notice already says
-          everything, and the raw dial error would only repeat it. */}
-      {!linkDown && engineError ? <ErrorNotice message={engineError} code="engine-failed" /> : null}
-      {!linkDown && error ? <ErrorNotice message={error} /> : null}
 
       <section className="card" aria-labelledby="status-title">
         <div>

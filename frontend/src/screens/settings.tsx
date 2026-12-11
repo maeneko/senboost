@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ErrorNotice from '../components/error-notice'
 import { STATE_CHIP } from '../lib/engine-text'
 import { detectPlatform, type Platform } from '../lib/platform'
@@ -49,6 +49,9 @@ export default function SettingsScreen({
   const atBottomRef = useRef(true)
   const logText = useMemo(() => logs.join('\n'), [logs])
   const platform = PLATFORM_NAME[detectPlatform()]
+  /* The notice floats over the settings card, so the rows never move. */
+  const [dismissed, setDismissed] = useState('')
+  const notice = error && error !== dismissed ? error : ''
 
   useLayoutEffect(() => {
     const log = logRef.current
@@ -64,6 +67,12 @@ export default function SettingsScreen({
 
   return (
     <main className="screen">
+      {notice ? (
+        <div className="notice-overlay notice-overlay-top">
+          <ErrorNotice message={notice} onClose={() => setDismissed(notice)} />
+        </div>
+      ) : null}
+
       <section className="card" aria-label="Поведение приложения">
         {trayAvailable ? (
           <div className="settings-row">
@@ -114,8 +123,6 @@ export default function SettingsScreen({
           />
         </div>
       </section>
-
-      {error ? <ErrorNotice message={error} /> : null}
 
       <section className="card card-log" aria-labelledby="log-title">
         <div className="card-head">

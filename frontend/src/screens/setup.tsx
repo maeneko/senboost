@@ -3,9 +3,20 @@ import icon from '../assets/senboost-icon.png'
 import { Events } from '@wailsio/runtime'
 import { SetupService } from '../../bindings/github.com/maeneko/senboost/internal/app/services'
 import ErrorNotice from '../components/error-notice'
+import { CloseIcon, LogIcon } from '../components/icons'
 import { setupError } from '../lib/engine-text'
 import { DEMO_SETUP_ERROR, demoSetup } from '../lib/demo'
 import type { SetupModeInfo, SetupProgress } from '../types'
+
+/** One line of the install log, taken from every setup:progress event. */
+interface SetupLogLine {
+  id: number
+  time: string
+  step: string
+  percent: number
+  message: string
+  error?: string
+}
 
 function errorText(error: unknown): string {
   if (typeof error === 'string') return error
@@ -28,6 +39,14 @@ export default function SetupScreen() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [installed, setInstalled] = useState(false)
+  /* The failure notice floats above the bottom zone; closing it changes no
+     layout, the status, bar and button stay exactly where they are. */
+  const [dismissed, setDismissed] = useState('')
+  /* Install log: one line per progress event, kept for the window session. */
+  const [logLines, setLogLines] = useState<SetupLogLine[]>([])
+  const [logOpen, setLogOpen] = useState(false)
+  const logBodyRef = useRef<HTMLOListElement | null>(null)
+  const logSeq = useRef(0)
 
   /* Refs keep the install callback stable: the auto-start runs from an effect
      and must not depend on busy/installed state. */
@@ -41,6 +60,9 @@ export default function SetupScreen() {
     setError('')
     setInstalled(false)
     setProgress({ step: 'prepare', percent: 1, message: 'Подготовка' })
+    /* A retry is a new session: the old lines would only mislead. */
+    setLogLines([])
+    logSeq.current = 0
     try {
       const final = (await SetupService.Install()) as unknown as SetupProgress
       /* The helper writes «done, 100%» even when it failed; on an error the bar
@@ -83,6 +105,17 @@ export default function SetupScreen() {
       setProgress((prev) =>
         next.error && prev ? { ...next, percent: prev.percent } : next,
       )
+      setLogLines((prev) => [
+        ...prev.slice(-199),
+        {
+          id: ++logSeq.current,
+          time: new Date().toLocaleTimeString('ru-RU', { hour12: false }),
+          step: next.step || '—',
+          percent: next.percent,
+          message: next.message ?? '',
+          error: next.error,
+        },
+      ])
       if (next.error) setError(next.error)
       if (next.done) {
         setInstalled(!next.error)
@@ -97,9 +130,18 @@ export default function SetupScreen() {
     }
   }, [install])
 
+  /* The log follows its tail while the sheet is open. */
+  useEffect(() => {
+    const body = logBodyRef.current
+    if (!body || !logOpen) return
+    body.scrollTop = body.scrollHeight
+  }, [logLines, logOpen])
+
   const standalone = mode?.mode === 'setup'
   const percent = Math.max(0, Math.min(100, progress?.percent ?? 0))
   const failed = Boolean(error) || demoSetup
+  const failureText = demoSetup ? DEMO_SETUP_ERROR : setupError(error)
+  const notice = failed && failureText !== dismissed ? failureText : ''
   /* One line, one meaning: on a failure the notice carries the phrase, so the
      status line steps aside; success says «Готово». */
   const message = failed ? '' : installed ? 'Готово' : (progress?.message ?? 'Готово к установке')
@@ -116,16 +158,65 @@ export default function SetupScreen() {
           <img className="brand-icon" src={icon} alt="" aria-hidden="true" />
           SenBoost
         </div>
+
+        <button
+          type="button"
+          className="log-button"
+          aria-expanded={logOpen}
+          aria-label="Логи установки"
+          title="Логи установки"
+          onClick={() => setLogOpen((open) => !open)}
+        >
+          <LogIcon />
+        </button>
       </header>
 
-      {/* Bottom zone, top to bottom: the notice, one status line, the bar,
-          then the button as the last element on the window edge. */}
+      {logOpen ? (
+        <section className="log-sheet" aria-label="Логи установки">
+          <div className="log-sheet-head">
+            <button
+              type="button"
+              className="log-sheet-close"
+              onClick={() => setLogOpen(false)}
+              aria-label="Закрыть логи"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+          {logLines.length ? (
+            <ol className="log-sheet-body" ref={logBodyRef} aria-live="polite">
+              {logLines.map((line) => (
+                <li
+                  key={line.id}
+                  className="log-line"
+                  data-error={line.error ? 'true' : 'false'}
+                  title={line.error ?? line.message}
+                >
+                  <span className="log-time">{line.time}</span>
+                  <span className="log-step">{line.step}</span>
+                  <span className="log-percent">{line.percent}%</span>
+                  <span className="log-message">{line.error ?? line.message}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="empty log-sheet-empty">Пока нет строк</p>
+          )}
+        </section>
+      ) : null}
+
+      {/* Bottom zone, top to bottom: one status line, the bar, then the button
+          as the last element on the window edge. The failure notice floats over
+          the empty area above it. */}
       <div className="setup-bottom">
-        {failed ? (
-          <ErrorNotice
-            message={demoSetup ? DEMO_SETUP_ERROR : setupError(error)}
-            code="setup-failed"
-          />
+        {notice ? (
+          <div className="notice-overlay notice-overlay-above">
+            <ErrorNotice
+              message={notice}
+              code="setup-failed"
+              onClose={() => setDismissed(notice)}
+            />
+          </div>
         ) : null}
 
         {message ? (

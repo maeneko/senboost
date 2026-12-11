@@ -153,6 +153,7 @@ a:hover {
    It scrolls only if a screen needs more room than the window has (the journal
    keeps its own scroll inside the card). */
 .screen {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -480,9 +481,46 @@ a:hover {
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger-outline);
   border-radius: var(--radius-inner);
   background: var(--error-container);
   color: var(--on-error-container);
+}
+
+/* Overlay layer: the notice floats above the card it belongs to. It is out of
+   flow, so nothing shifts and no scrollbar appears; the tonal fill and the 1px
+   outline carry it, no elevation (design.md forbids shadows). */
+.notice-overlay {
+  position: absolute;
+  z-index: 2;
+  left: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.notice-overlay-top {
+  top: var(--space-2);
+}
+
+/* The card under the notice is not dimmed, so the line that the notice cuts
+   fades out instead of being sliced in half. */
+.notice-overlay-top::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: var(--space-6);
+  background: linear-gradient(to bottom, var(--surface-card) 55%, transparent);
+  pointer-events: none;
+}
+
+/* Anchored just above the container it is put in (setup: over the empty area
+   above the status, bar and button). */
+.notice-overlay-above {
+  bottom: calc(100% + var(--space-2));
 }
 
 .notice-text {
@@ -514,6 +552,37 @@ a:hover {
 }
 
 .notice-code:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.notice-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.notice-close .icon {
+  width: 18px;
+  height: 18px;
+}
+
+@media (hover: hover) {
+  .notice-close:hover {
+    background: color-mix(in srgb, var(--on-error-container) 8%, transparent);
+  }
+}
+
+.notice-close:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -676,22 +745,182 @@ a:hover {
    screen holds up at any window height without leaving a hole. */
 
 .setup-shell {
-  max-width: 420px;
-  margin: 0 auto;
+  position: relative;
   min-height: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
   padding: var(--space-6);
-  padding-top: calc(var(--titlebar-inset, 0px) + var(--space-6));
+  /* The brand hugs the top edge: only the title bar strip and a small gap. */
+  padding-top: calc(var(--titlebar-inset, 0px) + var(--space-2));
   /* The bar sits just above the button; the window edge inset keeps the button
      clear of the rounded corners and of the home indicator. */
   padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
 }
 
+/* ── Install log ──
+   The header button opens a mono sheet over the window. It covers the content
+   instead of pushing it, so the status, bar and button never move, and nothing
+   here can grow the layout horizontally. */
+
+.log-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--on-surface-muted);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.log-button .icon {
+  width: 18px;
+  height: 18px;
+}
+
+@media (hover: hover) {
+  .log-button:hover {
+    background: var(--surface-container-high);
+    color: var(--on-surface);
+  }
+}
+
+.log-button[aria-expanded='true'] {
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+}
+
+.log-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.log-sheet {
+  position: absolute;
+  z-index: 3;
+  left: var(--space-2);
+  right: var(--space-2);
+  /* Below the title bar and the header row: 8 padding + 44 header + 8. */
+  top: calc(var(--titlebar-inset, 0px) + 60px);
+  bottom: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-inner);
+  background: var(--surface-card);
+  color: var(--on-surface);
+  overflow: hidden;
+}
+
+/* Only the close button sits above the lines — the panel needs no heading. */
+.log-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 24px;
+}
+
+.log-sheet-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--on-surface-muted);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.log-sheet-close .icon {
+  width: 18px;
+  height: 18px;
+}
+
+@media (hover: hover) {
+  .log-sheet-close:hover {
+    background: color-mix(in srgb, var(--on-surface) 8%, transparent);
+    color: var(--on-surface);
+  }
+}
+
+.log-sheet-close:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.log-sheet-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.log-line {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--on-surface-muted);
+  white-space: nowrap;
+}
+
+.log-line[data-error='true'] {
+  color: var(--danger-text);
+}
+
+.log-time {
+  flex: none;
+}
+
+.log-step {
+  flex: none;
+  width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-percent {
+  flex: none;
+  width: 32px;
+  text-align: right;
+}
+
+.log-message {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-sheet-empty {
+  flex: 1;
+}
+
 /* Header on top, everything else pushed down in one stack: notice, status,
    bar, button. The empty space between them is deliberate. */
 .setup-bottom {
+  position: relative;
   margin-top: auto;
   display: flex;
   flex-direction: column;
