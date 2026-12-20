@@ -36,6 +36,28 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+function psQuote(value) {
+  return `'${value.replace(/'/g, "''")}'`
+}
+
+// Windows' Git Bash ships GNU tar, which treats `C:\...` as a remote host.
+// Expand the zip with Windows PowerShell there; Unix tar handles zip on macOS
+// and the Linux runners.
+function extractArchive(archivePath, destination) {
+  if (process.platform === 'win32') {
+    const command =
+      `Expand-Archive -LiteralPath ${psQuote(archivePath)} ` +
+      `-DestinationPath ${psQuote(destination)} -Force`
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+      { stdio: 'inherit' },
+    )
+    return
+  }
+  execFileSync('tar', ['-xf', archivePath, '-C', destination], { stdio: 'inherit' })
+}
+
 const FLOWSEAL_VERSION = '2.0.0'
 const FLOWSEAL_COMMIT = '7c8937de28e0cf6534e565f2ee3820450018e7f0'
 const FLOWSEAL_PUBLISHED = '2026-12-03T11:34:31Z'
@@ -147,7 +169,7 @@ async function main() {
   try {
     const archivePath = join(work, ARCHIVE_NAME)
     await writeFile(archivePath, archive)
-    execFileSync('tar', ['-xf', archivePath, '-C', work], { stdio: 'inherit' })
+    extractArchive(archivePath, work)
 
     const releaseRoot = join(work, `zapret-discord-youtube-${FLOWSEAL_VERSION}`)
     if (!existsSync(releaseRoot)) throw new Error(`unexpected archive layout: ${releaseRoot} missing`)
