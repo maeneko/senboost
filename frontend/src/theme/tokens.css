@@ -95,6 +95,18 @@
   --disabled-content: color-mix(in srgb, var(--on-surface) 38%, transparent);
   --disabled-container: color-mix(in srgb, var(--on-surface) 12%, transparent);
 
+  /* ── Scrollbar ──
+     The one scrollbar of the app: muted ink at a share, never the accent, so
+     the same pill sits calmly on cream and on warm charcoal. The dark block
+     only swaps --on-surface-muted, and these three follow it. Sizes are the
+     gutter and the transparent margin around the pill (pill = size − 2 ×
+     inset); hover and press only deepen the rest tone. */
+  --scrollbar-size: 10px;
+  --scrollbar-inset: 2px;
+  --scrollbar-thumb: color-mix(in srgb, var(--on-surface-muted) 52%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--on-surface-muted) 66%, transparent);
+  --scrollbar-thumb-active: color-mix(in srgb, var(--on-surface-muted) 82%, transparent);
+
   /* ── Type: one sans family, weights 400/500 only ── */
   --font: system-ui, -apple-system, 'Inter', Roboto, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -146,8 +158,10 @@
   /* ── Motion ── */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
   --duration-short2: 120ms;
   --duration-short4: 200ms;
+  --duration-medium1: 250ms;
   --duration-medium2: 300ms;
   --motion-fast: 150ms;
   --motion-base: 200ms;

@@ -5,6 +5,7 @@
 // snapshot after every change. It is a no-op when the app is opened directly
 // or in a normal build.
 
+import { Events } from '@wailsio/runtime'
 import type {
   LabCommand,
   LabEngineCommand,
@@ -22,6 +23,9 @@ export interface LabController {
   setStrategy(id: string): void
   addLog(line?: string): void
   setSetupFail(enabled: boolean): void
+  setUninstallFail(enabled: boolean): void
+  setInstalled(installed: boolean): void
+  setSenawg(enabled: boolean): void
 }
 
 let controller: LabController | null = null
@@ -69,6 +73,20 @@ function handleMessage(event: MessageEvent): void {
     case 'lab:set-setup-fail':
       controller.setSetupFail(Boolean(command.enabled))
       break
+    case 'lab:set-uninstall-fail':
+      controller.setUninstallFail(Boolean(command.enabled))
+      break
+    case 'lab:set-installed':
+      controller.setInstalled(Boolean(command.installed))
+      break
+    case 'lab:set-senawg':
+      controller.setSenawg(Boolean(command.enabled))
+      break
+    case 'lab:open-setup':
+      /* Same event the backend emits when setup is launched while the app is
+         already running: the iframe root turns the app into setup in place. */
+      void Events.Emit('app:open-setup')
+      break
     case 'lab:snapshot-request':
       publishSnapshot()
       break
@@ -92,6 +110,10 @@ export function installLabBridge(next: LabController): void {
   installed = true
   parentWindow = window.parent
   window.addEventListener('message', handleMessage)
+  // The app changes its address without a reload when setup hands the window
+  // over to it; a fresh snapshot then reports the page as `index`, so the
+  // panel resets its controls without touching the iframe.
+  window.addEventListener('senboost:location', publishSnapshot)
 
   // The panel asks for a snapshot on iframe load; sending one immediately saves
   // a round trip if the parent listener is already attached.

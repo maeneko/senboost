@@ -21,6 +21,9 @@ import (
 
 func TestClientLifecycleOverUnixSocket(t *testing.T) {
 	t.Setenv("SENBOOST_NO_SPAWN", "1")
+	// The fake engine still refuses Up while a real SenAWG is open; keep this
+	// lifecycle test independent of what runs on the developer's machine.
+	t.Setenv("SENBOOST_SENAWG_RUNNING", "0")
 
 	addr := filepath.Join("/tmp", fmt.Sprintf("senboost-test-%d.sock", time.Now().UnixNano()))
 	if runtime.GOOS == "windows" {

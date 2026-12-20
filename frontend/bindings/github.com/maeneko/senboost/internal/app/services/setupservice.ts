@@ -19,11 +19,34 @@ import * as contract$0 from "../../contract/models.js";
 import * as $models from "./models.js";
 
 /**
+ * EnterApp turns a successful standalone setup window into the main app in
+ * place: it starts the helper link and tray and releases the setup mode.
+ * In a window that was already the app (update/reinstall from maintenance
+ * mode) it restarts the process instead, so the newly installed binaries are
+ * loaded; the running helper stays connected across the restart.
+ */
+export function EnterApp(): $CancellablePromise<void> {
+    return $Call.ByID(1385387512);
+}
+
+/**
  * Install runs `senboost-helper setup` elevated, tails its progress file and
  * re-emits every line as setup:progress. It returns the final progress line.
+ * An empty target means the platform default; any other value is normalized
+ * the same way as the screen preview (see resolveInstallTarget).
  */
-export function Install(): $CancellablePromise<contract$0.SetupProgress> {
-    return $Call.ByID(1716557356);
+export function Install(target: string, desktopShortcut: boolean): $CancellablePromise<contract$0.SetupProgress> {
+    return $Call.ByID(1716557356, target, desktopShortcut);
+}
+
+/**
+ * LaunchApp starts the installed GUI as the invoking user and returns as soon
+ * as the process is created. The standalone setup window uses it after a
+ * successful install so the person lands in SenBoost itself, not on a «Готово»
+ * screen. It never runs the installed binary elevated.
+ */
+export function LaunchApp(target: string): $CancellablePromise<void> {
+    return $Call.ByID(2450855809, target);
 }
 
 /**
@@ -31,4 +54,39 @@ export function Install(): $CancellablePromise<contract$0.SetupProgress> {
  */
 export function Mode(): $CancellablePromise<$models.SetupModeInfo> {
     return $Call.ByID(3410282918);
+}
+
+/**
+ * PickFolder opens the native directory chooser for the setup target. An empty
+ * string means the user dismissed the dialog.
+ */
+export function PickFolder(current: string): $CancellablePromise<string> {
+    return $Call.ByID(3012870264, current);
+}
+
+/**
+ * SetPayloadDir points maintenance installs at the folder unpacked by the
+ * standalone installer that launched while this app was already running.
+ */
+export function SetPayloadDir(dir: string): $CancellablePromise<void> {
+    return $Call.ByID(612868878, dir);
+}
+
+/**
+ * Uninstall stops the running helper and runs `senboost-helper remove`
+ * elevated, streaming progress through setup:progress. The caller keeps the app
+ * open until the user finishes the removal screen, so Windows can delete the
+ * running GUI.
+ */
+export function Uninstall(): $CancellablePromise<contract$0.SetupProgress> {
+    return $Call.ByID(133567669);
+}
+
+/**
+ * UninstallInfo reports whether SenBoost is installed and where. The target is
+ * derived from the running executable when it lives in <target>/bin, otherwise
+ * from the platform install directory.
+ */
+export function UninstallInfo(): $CancellablePromise<$models.UninstallInfo> {
+    return $Call.ByID(2203074709);
 }

@@ -73,6 +73,23 @@ func (c *Client) SaveList(ctx context.Context, id string, entries []string) ([]c
 	return resp.Lists, nil
 }
 
+// Shutdown asks the helper server to stop. The helper acknowledges first and
+// exits right after, releasing its binary so uninstall can remove it.
+func (c *Client) Shutdown(ctx context.Context) error {
+	_, err := c.Call(ctx, contract.Request{Cmd: contract.CmdShutdown})
+	return err
+}
+
+// ShutdownIfConnected asks an already connected helper to stop when the app
+// exits. It never dials or spawns: quitting the GUI must not trigger a UAC
+// prompt or leave an elevated helper running in the background.
+func (c *Client) ShutdownIfConnected(ctx context.Context) {
+	if !c.isConnected() {
+		return
+	}
+	_ = c.Shutdown(ctx)
+}
+
 // Diagnostics is the payload returned to the home screen's diagnostics panel.
 type Diagnostics struct {
 	Status        contract.EngineStatus `json:"status"`

@@ -99,6 +99,10 @@ func (w *Winws2) Start(ctx context.Context, strategyID string) error {
 		w.startFailed(err)
 		return err
 	}
+	if senAWGProcessRunning() {
+		w.startFailed(ErrSenAWGRunning)
+		return ErrSenAWGRunning
+	}
 
 	w.mu.Lock()
 	if w.status.State == StateStarting || w.status.State == StateStopping {
@@ -302,7 +306,14 @@ func (w *Winws2) terminate(cmd *exec.Cmd, job windows.Handle) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), winws2StopTimeout)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+	// taskkill is a console executable: without CREATE_NO_WINDOW it flashes a
+	// console window over the app every time the fallback path stops winws2.
+	kill := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+	kill.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	_ = kill.Run()
 }
 
 // assignJob puts winws2 into a kill-on-close job object so stopping the engine

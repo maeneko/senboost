@@ -55,8 +55,9 @@ const versionFile = path.join(root, 'build', 'windows', 'info.json')
 if (fs.existsSync(versionFile)) {
   try {
     const info = JSON.parse(fs.readFileSync(versionFile, 'utf8'))
-    if (info.productVersion) {
-      fs.writeFileSync(path.join(stage, 'VERSION'), `${info.productVersion}\n`)
+    const productVersion = info.productVersion ?? info.fixed?.product_version
+    if (productVersion) {
+      fs.writeFileSync(path.join(stage, 'VERSION'), `${productVersion}\n`)
     }
   } catch (err) {
     console.warn(`stage-windows: could not read ${versionFile}: ${err.message}`)

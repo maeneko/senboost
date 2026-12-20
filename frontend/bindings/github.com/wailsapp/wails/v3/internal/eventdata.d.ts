@@ -12,6 +12,7 @@ import type * as contract$0 from "../../../../maeneko/senboost/internal/contract
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "app:open-setup": void;
             "engine:log": contract$0.LogBatch;
             "engine:state": contract$0.EngineStatus;
             "helper:link": contract$0.LinkState;

@@ -29,6 +29,7 @@ const (
 	CmdListsGet     = "lists-get"
 	CmdListsPut     = "lists-put"
 	CmdWatch        = "watch"
+	CmdShutdown     = "shutdown"
 )
 
 // Request is a single protocol request. Seq correlates the response; it is

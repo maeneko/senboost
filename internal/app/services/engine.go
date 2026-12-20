@@ -6,6 +6,7 @@ import (
 
 	"github.com/maeneko/senboost/internal/app/helperclient"
 	"github.com/maeneko/senboost/internal/contract"
+	"github.com/maeneko/senboost/internal/senawg"
 	"github.com/maeneko/senboost/internal/strategies"
 )
 
@@ -57,6 +58,12 @@ func (s *EngineService) Status() (contract.EngineStatus, error) {
 	s.deps.Bus.SetState(status)
 	s.deps.Bus.SeedLogs(logs)
 	return status, nil
+}
+
+// SenAWGRunning reports whether another bypass app (SenAWG) is running; the
+// engine refuses to start while it is, and the home card shows the hint.
+func (s *EngineService) SenAWGRunning() bool {
+	return senawg.Running()
 }
 
 // Start turns the engine on with the given strategy (empty uses the saved one).

@@ -1,6 +1,10 @@
 .task
 .wails
+.DS_Store
 bin
+build/windows/nsis/*.exe
+build/linux/SenBoost-Setup.run
+build/linux/senboost.desktop
 frontend/dist
 frontend/node_modules
 resources/zapret2/

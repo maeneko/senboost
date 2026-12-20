@@ -14,5 +14,6 @@ export {
 
 export type {
     SetupModeInfo,
-    StrategyInfo
+    StrategyInfo,
+    UninstallInfo
 } from "./models.js";

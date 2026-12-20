@@ -62,6 +62,10 @@ func (f *Fake) Start(ctx context.Context, strategyID string) error {
 	if strategyID == "" {
 		return ErrNoStrategy
 	}
+	if senAWGProcessRunning() {
+		f.fail(ErrSenAWGRunning)
+		return ErrSenAWGRunning
+	}
 	f.mu.Lock()
 	if f.status.State == StateStarting || f.status.State == StateStopping {
 		f.mu.Unlock()

@@ -26,6 +26,9 @@ func main() {
 	assetOptions := application.AssetOptions{
 		Handler: application.AssetFileServerFS(assets),
 	}
+	// A second launch (for example the installer while the app is open) hands
+	// over to the running window; let that window come to the foreground.
+	grantForegroundToRunningInstance()
 	if err := run(assetOptions, runOptions{hidden: *hidden, setup: *setup}); err != nil {
 		log.Fatal(err)
 	}

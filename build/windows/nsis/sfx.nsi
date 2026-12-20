@@ -18,6 +18,9 @@
 
 Unicode true
 
+Icon "..\icon.ico"
+WindowIcon on
+
 !include "LogicLib.nsh"
 
 !ifndef SFX_STAGE
@@ -56,8 +59,11 @@ Section "Install"
   DetailPrint "SenBoost setup exited with code $0"
 
   ; Keep the extraction directory on failure for diagnostics; remove it only
-  ; after a clean exit. (If --setup elevates, it copies what it needs before
-  ; returning, so this is safe either way.)
+  ; after a clean exit. Exit code 42 means the running app took over this
+  ; launch for maintenance (Update / Reinstall) and still needs these new
+  ; files; the app deletes the folder after a successful install. (If setup
+  ; elevates, it copies what it needs before returning, so this is safe
+  ; either way.)
   ${If} $0 == 0
     RMDir /r "$TEMP\SenBoost"
   ${EndIf}

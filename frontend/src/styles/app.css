@@ -56,10 +56,34 @@ a:hover {
   display: flex;
   flex-direction: column;
   padding: var(--space-6);
-  padding-top: calc(var(--titlebar-inset, 0px) + var(--space-6));
+  /* Compact top: on macOS the hidden-inset title bar owns the first 42px for
+     the traffic lights and the drag strip, so the header starts 8px under it
+     (the same rhythm as the setup window). Without an inset the header keeps
+     16px from the native frame — no empty band above the brand on either. */
+  padding-top: max(var(--space-4), calc(var(--titlebar-inset, 0px) + var(--space-2)));
   padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
-  gap: var(--space-5);
+  gap: var(--space-3);
   background: var(--surface);
+}
+
+/* Focus lands on the shell after the setup hands the window over; the ring
+   belongs to controls, not to the shell itself. */
+.shell:focus {
+  outline: none;
+}
+
+/* Visually hidden, still read aloud: the screen title for assistive tech. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .app-header {
@@ -79,11 +103,68 @@ a:hover {
   min-width: 0;
 }
 
-.header-title {
+/* One cell for the brand icon and the back button: 44px on every screen. Both
+   start at the same left edge as the content under the header (the 44px button
+   fills the cell, the 36px icon sits at its start), so the drum never jumps
+   sideways when the slot swaps between the two. */
+.header-slot {
+  display: grid;
+  align-items: center;
+  justify-items: start;
+  width: var(--icon-button-size);
+  height: var(--icon-button-size);
+  flex: none;
+}
+
+/* Title drum: a window one line tall over a strip of all three titles. The
+   strip slides under the window, so changing screens rolls the old title out
+   and the new one in. Order on the strip: «Настройки — SenBoost — Стратегии»;
+   home rests in the middle, so either sub-screen is one line away. The name
+   scrolls away from the header edge on the side that matches the move. */
+.header-drum {
+  height: var(--title-large-line);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.header-drum-track {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  /* Home rests in the middle of the strip (second label). */
+  transform: translateY(calc(var(--title-large-line) * -1));
+  transition: transform var(--duration-medium2) var(--ease-emphasized-decelerate);
+}
+
+.header-drum[data-screen='settings'] .header-drum-track {
+  transform: translateY(0);
+}
+
+.header-drum[data-screen='strategies'] .header-drum-track {
+  transform: translateY(calc(var(--title-large-line) * -2));
+}
+
+.header-drum-label {
   font-size: var(--title-large-size);
   line-height: var(--title-large-line);
   font-weight: var(--weight-medium);
   white-space: nowrap;
+  /* Off-screen lines are quieter, so a title settling in reads as the one;
+     at rest only the active line is in the window anyway. */
+  opacity: 0.4;
+  transition: opacity var(--duration-short4) var(--ease-standard);
+}
+
+.header-drum-label[data-active='true'] {
+  opacity: 1;
+}
+
+/* Reduced motion: the title changes in place, with no roll and no fade. */
+@media (prefers-reduced-motion: reduce) {
+  .header-drum-track,
+  .header-drum-label {
+    transition: none;
+  }
 }
 
 .header-actions {
@@ -116,7 +197,7 @@ a:hover {
 }
 
 @media (hover: hover) {
-  .icon-button:hover {
+  .icon-button:not(:disabled):hover {
     background: color-mix(in srgb, var(--on-surface) calc(var(--state-hover) * 100%), transparent);
     color: var(--on-surface);
   }
@@ -125,6 +206,27 @@ a:hover {
 .icon-button:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
+}
+
+/* Destructive header action («Удалить SenBoost…»): as quiet as the gear at
+   rest, so it never shouts from the corner; only the pointer and press states
+   turn it danger. When removal is unavailable it is disabled and drops to the
+   muted disabled tone with no hover layer. */
+@media (hover: hover) {
+  .icon-button-danger:not(:disabled):hover {
+    background: color-mix(in srgb, var(--danger-text) calc(var(--state-hover) * 100%), transparent);
+    color: var(--danger-text);
+  }
+}
+
+.icon-button-danger:not(:disabled):active {
+  background: color-mix(in srgb, var(--danger-text) calc(var(--state-pressed) * 100%), transparent);
+  color: var(--danger-text);
+}
+
+.icon-button:disabled {
+  color: var(--disabled-content);
+  cursor: default;
 }
 
 .brand {
@@ -204,6 +306,10 @@ a:hover {
   font-size: var(--headline-small-size);
   line-height: var(--headline-small-line);
   font-weight: var(--weight-medium);
+}
+
+.status-title[data-conflict='true'] {
+  color: var(--danger-text);
 }
 
 .meta-grid {
@@ -403,23 +509,7 @@ a:hover {
   background: color-mix(in srgb, var(--on-surface) 12%, var(--surface-container-low));
 }
 
-/* Picker screen: caption, one scrolling card of rows, restart hint. */
-.list-caption {
-  margin: 0;
-  padding-inline: var(--space-1);
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  color: var(--on-surface-muted);
-  font-size: var(--body-medium-size);
-  line-height: var(--body-medium-line);
-}
-
-.list-caption strong {
-  color: var(--on-surface);
-  font-weight: var(--weight-medium);
-}
-
+/* Picker screen: one scrolling card of rows, restart hint. */
 .card-list {
   position: relative;
   flex: 1;
@@ -436,7 +526,6 @@ a:hover {
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  scrollbar-width: thin;
 }
 
 /* Divider between rows, inset the way a list rule sits inside the card. */
@@ -460,16 +549,6 @@ a:hover {
 
 .list-empty {
   padding: var(--space-4);
-}
-
-/* Header version: quiet mono text, no capsule, so the gear stays the only
-   control up there. It stays text at any width — nothing shrinks to a dot. */
-.app-version {
-  font-family: var(--mono);
-  font-size: var(--body-small-size);
-  line-height: var(--body-small-line);
-  color: var(--on-surface-muted);
-  white-space: nowrap;
 }
 
 /* ── Error notice ──
@@ -617,18 +696,13 @@ a:hover {
   outline-offset: 2px;
 }
 
-/* Journal inside the settings card: takes the remaining height and scrolls on
-   its own, so the window itself never grows a page scrollbar. */
-.card-log {
-  flex: 1;
-  min-height: 132px;
-  gap: var(--space-3);
-}
-
+/* Journal field: the sunken mono box inside the journal dialog. It takes the
+   remaining height and scrolls on its own, so the dialog itself never scrolls
+   and the window keeps no permanent log area. */
 .log {
   margin: 0;
   padding: var(--space-4);
-  background: var(--surface-sunken);
+  background: var(--surface-deep);
   border-radius: var(--radius-inner);
   border: 1px solid var(--outline-variant);
   font-family: var(--mono);
@@ -640,10 +714,6 @@ a:hover {
   min-height: 0;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.card-log .empty {
-  flex: 1;
 }
 
 .empty {
@@ -728,42 +798,185 @@ a:hover {
 
 /* ── Settings screen ── */
 
-.settings-about {
-  margin: 0;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-4);
-  color: var(--on-surface-muted);
-  font-size: var(--body-small-size);
-  line-height: var(--body-small-line);
+/* Danger state layer: the same 8% hover as any action, in the danger colour
+   rather than the primary accent. Disabled buttons take no state layer. */
+.btn-danger:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger-text) calc(var(--state-hover) * 100%), var(--surface-card));
 }
 
-/* ── Setup screen ──
-   A 420×320 window: brand, one progress bar with a status line, then actions.
-   Everything between the header and the buttons is vertically centred, so the
-   screen holds up at any window height without leaving a hole. */
+/* Text action used inside dialogs: quiet close/cancel next to the main action. */
+.btn-text {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--primary);
+  border-radius: var(--radius-pill);
+  padding: 0 var(--space-4);
+  min-height: 40px;
+  cursor: pointer;
+  font-size: var(--label-large-size);
+  line-height: var(--label-large-line);
+  font-weight: var(--weight-medium);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
 
-.setup-shell {
+.btn-text:hover {
+  background: color-mix(in srgb, var(--primary) calc(var(--state-hover) * 100%), transparent);
+}
+
+.btn-text:active {
+  background: color-mix(in srgb, var(--primary) calc(var(--state-pressed) * 100%), transparent);
+}
+
+.btn-text:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* ── Uninstall question ──
+   A compact modal over Settings: scrim, a surface-bright card with the 28px
+   dialog radius and a 1px outline, no shadow. It only asks «Удалить SenBoost?»
+   — the removal itself is the full-window screen further down. */
+
+.modal-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  /* One row exactly the size of the layer: an auto row grows with the dialog's
+     content (a long journal) and pushes the centred dialog down the screen. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: var(--space-4);
+}
+
+.modal-layer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: modal-scrim-in var(--duration-short4) var(--ease-standard) both;
+}
+
+.uninstall-dialog {
   position: relative;
-  min-height: 100%;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  width: min(480px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
   padding: var(--space-6);
-  /* The brand hugs the top edge: only the title bar strip and a small gap. */
-  padding-top: calc(var(--titlebar-inset, 0px) + var(--space-2));
-  /* The bar sits just above the button; the window edge inset keeps the button
-     clear of the rounded corners and of the home indicator. */
-  padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-extra-large);
+  background: var(--surface-bright);
+  color: var(--on-surface);
+  animation: modal-dialog-in var(--duration-short4) var(--ease-emphasized-decelerate) both;
 }
 
-/* ── Install log ──
-   The header button opens a mono sheet over the window. It covers the content
-   instead of pushing it, so the status, bar and button never move, and nothing
-   here can grow the layout horizontally. */
+.uninstall-dialog:focus {
+  outline: none;
+}
 
-.log-button {
+.uninstall-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  animation: uninstall-step-in var(--motion-fast) var(--ease-emphasized-decelerate) both;
+}
+
+.uninstall-title {
+  margin: 0;
+  font-size: var(--title-medium-size);
+  line-height: var(--title-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.uninstall-text {
+  margin: 0;
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+@keyframes modal-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes modal-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes uninstall-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* ── Journal dialog ──
+   The live journal opened on demand from the header icon button: the same scrim and
+   surface-bright modal as the uninstall question, with a state chip, a close
+   button and the sunken mono field that scrolls inside. The dialog itself
+   keeps a fixed comfortable height, so it never jumps when lines arrive. */
+
+.log-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(480px, 100%);
+  height: min(460px, 100%);
+  max-height: 100%;
+  padding: var(--space-5);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-extra-large);
+  background: var(--surface-bright);
+  color: var(--on-surface);
+  animation: modal-dialog-in var(--duration-short4) var(--ease-emphasized-decelerate) both;
+}
+
+.log-dialog:focus {
+  outline: none;
+}
+
+.log-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex: none;
+  min-width: 0;
+}
+
+.log-dialog-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+
+.log-dialog-title {
+  margin: 0;
+  font-size: var(--title-medium-size);
+  line-height: var(--title-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.log-dialog-close {
   display: grid;
   place-items: center;
   width: 32px;
@@ -779,14 +992,342 @@ a:hover {
     color var(--motion-fast) var(--ease-standard);
 }
 
-.log-button .icon {
+.log-dialog-close .icon {
   width: 18px;
   height: 18px;
 }
 
 @media (hover: hover) {
+  .log-dialog-close:hover {
+    background: color-mix(in srgb, var(--on-surface) 8%, transparent);
+    color: var(--on-surface);
+  }
+}
+
+.log-dialog-close:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.log-dialog .log {
+  font-size: var(--body-small-size);
+  line-height: 18px;
+  overscroll-behavior: contain;
+}
+
+.log-dialog .log:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Empty journal: the same sunken field as the log, with the hint centred. */
+.log-dialog-empty {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-inner);
+  background: var(--surface-deep);
+  text-align: center;
+}
+
+/* State chip: same words as the journal header, with the status roles' dot,
+   container and text kept together. */
+.log-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  padding: 2px var(--space-2);
+  border-radius: var(--shape-full);
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-fg);
+  font-size: var(--label-medium-size);
+  line-height: var(--label-medium-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.log-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--shape-full);
+  background: var(--status-neutral-dot);
+}
+
+.log-state[data-state='on'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.log-state[data-state='on']::before {
+  background: var(--status-ok-dot);
+}
+
+.log-state[data-state='starting'],
+.log-state[data-state='stopping'] {
+  background: var(--status-warn-bg);
+  color: var(--status-warn-fg);
+}
+
+.log-state[data-state='starting']::before,
+.log-state[data-state='stopping']::before {
+  background: var(--status-warn-dot);
+}
+
+.log-state[data-state='error'] {
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+}
+
+.log-state[data-state='error']::before {
+  background: var(--status-error-dot);
+}
+
+/* Reduced motion: the dialogs appear at once; every state stays visible. */
+@media (prefers-reduced-motion: reduce) {
+  .modal-layer::before,
+  .uninstall-dialog,
+  .log-dialog,
+  .uninstall-body {
+    animation: none;
+  }
+}
+
+/* ── Setup → app in place ──
+   The installer window does not close and reopen: once the backend has
+   connected the helper, the same 520×520 window becomes the app. Both screens
+   sit in layers of one root; during the handoff the setup layer stays on top
+   while the app mounts underneath it. Choreography (mirrored by
+   HANDOFF_COVER_MS / HANDOFF_MS in main.tsx):
+     0–120ms    the setup deck and log button clear out (the setup leave motion);
+     90–290ms   the setup surface dissolves, revealing the app already in place;
+     140–485ms  the home cards rise one after another and the gear fades in
+                where the log button stood.
+   The brand row is identical in both headers (same 44px lead cell, same
+   offsets), so it stays anchored while everything under it changes. */
+.app-root {
+  position: relative;
+  height: 100%;
+}
+
+.app-root[data-handoff='true'] {
+  overflow: hidden;
+}
+
+.app-layer {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.app-layer-app {
+  z-index: 0;
+  --handoff-rise: 8px;
+}
+
+/* The setup layer carries the paper surface so it can veil the app and then
+   dissolve into it without a blank frame. */
+.app-layer-setup {
+  z-index: 1;
+  background: var(--surface);
+}
+
+.app-layer-setup[data-handoff='leave'] {
+  pointer-events: none;
+  animation: handoff-veil 200ms var(--ease-standard) 90ms both;
+}
+
+.app-layer-setup[data-handoff='leave'] .setup-viewport,
+.app-layer-setup[data-handoff='leave'] .log-sheet {
+  animation: setup-leave var(--duration-short2) var(--ease-emphasized-accelerate) both;
+}
+
+.app-layer-setup[data-handoff='leave'] .setup-viewport {
+  pointer-events: none;
+}
+
+.app-layer-setup[data-handoff='leave'] .log-button {
+  animation: handoff-action-out var(--duration-short2) var(--ease-emphasized-accelerate) both;
+}
+
+/* The gear arrives a beat after the log button has gone, at the same spot. */
+.app-layer-app[data-handoff='enter'] .header-actions .icon-button {
+  animation: handoff-action-in 220ms var(--ease-emphasized-decelerate) 120ms both;
+}
+
+/* Home cards rise in the setup vocabulary (8px, decelerate, one after the
+   other) right as the veil clears. */
+.app-layer-app[data-handoff='enter'] .screen > .card {
+  animation: handoff-rise var(--duration-medium2) var(--ease-emphasized-decelerate) 140ms both;
+}
+
+.app-layer-app[data-handoff='enter'] .screen > .card:nth-of-type(2) {
+  animation-delay: 185ms;
+}
+
+@keyframes handoff-veil {
+  from {
+    background-color: var(--surface);
+  }
+  to {
+    background-color: color-mix(in srgb, var(--surface) 0%, transparent);
+  }
+}
+
+@keyframes handoff-action-out {
+  to {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes handoff-action-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes handoff-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--handoff-rise));
+  }
+}
+
+/* Reduced motion: Root swaps the screens in one step with no overlap; these
+   rules keep the layered choreography off even if a handoff were mid-flight. */
+@media (prefers-reduced-motion: reduce) {
+  .app-layer-app[data-handoff] .header-actions .icon-button,
+  .app-layer-app[data-handoff] .screen > .card,
+  .app-layer-app[data-handoff='leave'] .shell,
+  .app-layer-setup[data-handoff],
+  .app-layer-setup[data-handoff] * {
+    animation: none !important;
+  }
+}
+
+/* ── App → setup in place ──
+   Launching setup while the app is already open turns the same 520×520 window
+   into the installer's maintenance mode. The app clears out the way a leaving
+   setup step does while the setup layer, a sheet of the same paper, fades in
+   over it (in step with SETUP_ARRIVE_MS in main.tsx); the app layer is then
+   unmounted. Both surfaces are --surface, so no white frame can appear, and
+   the brand row sits at the same pixels in both headers. */
+.app-layer-app[data-handoff='leave'] .shell {
+  animation: handoff-shell-clear 200ms var(--ease-emphasized-accelerate) both;
+}
+
+.app-layer-setup[data-handoff='enter'] {
+  animation: handoff-sheet-in 280ms var(--ease-emphasized-decelerate) both;
+}
+
+@keyframes handoff-shell-clear {
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes handoff-sheet-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ── Setup screen ──
+   A 520×520 window: brand, the welcome/folder choice or the progress deck —
+   title row with the reported percent, a status line, the bar, then actions.
+   The header stands still; every step lives in one grid cell between it and
+   the window edge, so swapping steps changes no geometry and the outgoing one
+   can leave while the next arrives. */
+
+.setup-shell {
+  position: relative;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-6);
+  /* Same top as the app shell: on macOS the header sits 8px under the title
+     bar strip, elsewhere 16px under the frame, so the brand row is at the very
+     same pixel when the window turns from setup into the app. */
+  padding-top: max(var(--space-4), calc(var(--titlebar-inset, 0px) + var(--space-2)));
+  /* The bar sits just above the button; the window edge inset keeps the button
+     clear of the rounded corners and of the home indicator. */
+  padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+
+  /* Setup motion in one place: arrivals settle over 300ms, departures clear
+     out over 120ms, a phrase swaps in 200ms and the bar follows the work in
+     250ms. Durations are the project's own; only the choreography is setup's. */
+  --setup-enter: var(--duration-medium2);
+  --setup-exit: var(--duration-short2);
+  --setup-swap: var(--duration-short4);
+  --setup-progress: var(--duration-medium1);
+  --setup-lead: 110ms; /* the next step starts as the old one is nearly gone */
+  --setup-stagger: 55ms; /* one line after another on arrival */
+  --setup-rise: 8px; /* travel of an arriving block */
+  --setup-nudge: 6px; /* drift of a leaving block */
+}
+
+/* Reduced motion keeps every state change — only the time collapses, so the
+   same rules land on their last frame at once. */
+@media (prefers-reduced-motion: reduce) {
+  .setup-shell {
+    --setup-enter: 1ms;
+    --setup-exit: 1ms;
+    --setup-swap: 1ms;
+    --setup-progress: 1ms;
+    --setup-lead: 0ms;
+    --setup-stagger: 0ms;
+  }
+}
+
+/* Wordmark of the setup header: the same face and line as the app's header
+   drum label, so the shared brand row never shifts on the handoff. */
+.setup-brand {
+  font-size: var(--title-large-size);
+  line-height: var(--title-large-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+/* ── Install log ──
+   The header button opens a mono sheet over the window. It covers the content
+   instead of pushing it, so the status, bar and button never move, and nothing
+   here can grow the layout horizontally. The button is the same 44px icon
+   cell as the app's gear, in the same spot, so the two trade places in place. */
+
+.log-button {
+  display: grid;
+  place-items: center;
+  width: var(--icon-button-size);
+  height: var(--icon-button-size);
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--on-surface-muted);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.log-button .icon {
+  width: var(--icon-size);
+  height: var(--icon-size);
+}
+
+@media (hover: hover) {
   .log-button:hover {
-    background: var(--surface-container-high);
+    background: color-mix(in srgb, var(--on-surface) calc(var(--state-hover) * 100%), transparent);
     color: var(--on-surface);
   }
 }
@@ -818,6 +1359,27 @@ a:hover {
   background: var(--surface-card);
   color: var(--on-surface);
   overflow: hidden;
+  /* Drops from under the header button and goes back up faster; while closed
+     it is hidden and out of the tab order (the view sets `inert` as well). */
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(var(--setup-nudge) * -1));
+  pointer-events: none;
+  transition:
+    opacity var(--setup-exit) var(--ease-emphasized-accelerate),
+    transform var(--setup-exit) var(--ease-emphasized-accelerate),
+    visibility 0s linear var(--setup-exit);
+}
+
+.log-sheet[data-open='true'] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity var(--setup-enter) var(--ease-emphasized-decelerate),
+    transform var(--setup-enter) var(--ease-emphasized-decelerate),
+    visibility 0s linear;
 }
 
 /* Only the close button sits above the lines — the panel needs no heading. */
@@ -917,14 +1479,257 @@ a:hover {
   flex: 1;
 }
 
-/* Header on top, everything else pushed down in one stack: notice, status,
-   bar, button. The empty space between them is deliberate. */
-.setup-bottom {
+/* The area between the header and the window edge. Every step lives in the
+   same cell: a centred panel for the welcome and folder questions, the bottom
+   zone for the install. One leaving while the next arrives therefore moves no
+   geometry in the window, only the content itself. */
+.setup-viewport {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template: 1fr / minmax(0, 1fr);
+}
+
+.setup-view {
+  grid-area: 1 / 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Step changes ──
+   Forward moves up the window (welcome → folder → install), back moves down:
+   the leaving view drifts in the direction of travel while it fades, and the
+   arriving one follows a beat later, its lines one after another. The header
+   takes no part. */
+.setup-view[data-state='enter'] {
+  --setup-from: var(--setup-rise);
+}
+
+.setup-view[data-state='enter'][data-direction='back'] {
+  --setup-from: calc(var(--setup-rise) * -1);
+}
+
+.setup-view[data-state='enter'] .setup-panel > .setup-title,
+.setup-view[data-state='enter'] .setup-panel > .setup-sub,
+.setup-view[data-state='enter'] .setup-panel > .setup-check,
+.setup-view[data-state='enter'] .setup-panel > .path-row,
+.setup-view[data-state='enter'] .setup-panel > .path-note:not(.path-error),
+.setup-view[data-state='enter'] .setup-panel > .setup-actions > * {
+  animation: setup-rise var(--setup-enter) var(--ease-emphasized-decelerate) both;
+}
+
+.setup-view[data-state='enter'] .setup-panel > .setup-title {
+  animation-delay: var(--setup-lead);
+}
+
+.setup-view[data-state='enter'] .setup-panel > .setup-sub,
+.setup-view[data-state='enter'] .setup-panel > .path-row {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger));
+}
+
+.setup-view[data-state='enter'] .setup-panel > .setup-check,
+.setup-view[data-state='enter'] .setup-panel > .path-note:not(.path-error) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 2);
+}
+
+/* Welcome: the opt-in follows the heading pair, then the choices. Folder: they
+   follow the row and its preview line. */
+.setup-view[data-state='enter'] .setup-panel-welcome > .setup-actions > :nth-child(1) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 3);
+}
+
+.setup-view[data-state='enter'] .setup-panel-welcome > .setup-actions > :nth-child(2) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 4);
+}
+
+.setup-view[data-state='enter'] .setup-panel-welcome > .setup-actions > :nth-child(3) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 5);
+}
+
+.setup-view[data-state='enter'] .setup-panel-path > .setup-actions > :nth-child(1) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 3);
+}
+
+.setup-view[data-state='enter'] .setup-panel-path > .setup-actions > :nth-child(2) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 4);
+}
+
+/* Maintenance start (SenBoost is already installed): the title and the short
+   note settle first, then the choices one after another, like the welcome's
+   opt-in and buttons. The danger choice contrasts through its outline, not a
+   filled red block. */
+.setup-view[data-state='enter'] .setup-panel-maintenance > .setup-actions > :nth-child(1) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 2);
+}
+
+.setup-view[data-state='enter'] .setup-panel-maintenance > .setup-actions > :nth-child(2) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 3);
+}
+
+.setup-view[data-state='enter'] .setup-panel-maintenance > .setup-actions > :nth-child(3) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 4);
+}
+
+.setup-view[data-state='enter'] .setup-panel-maintenance > .setup-actions > :nth-child(4) {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 5);
+}
+
+.setup-view[data-state='leave'] {
+  --setup-to: calc(var(--setup-nudge) * -1);
+  pointer-events: none;
+  animation: setup-leave var(--setup-exit) var(--ease-emphasized-accelerate) both;
+}
+
+.setup-view[data-state='leave'][data-direction='back'] {
+  --setup-to: var(--setup-nudge);
+}
+
+/* Children of a leaving view drop their own entrances; only the view moves. */
+.setup-view[data-state='leave'] * {
+  animation: none;
+}
+
+@keyframes setup-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--setup-from, var(--setup-rise)));
+  }
+}
+
+@keyframes setup-leave {
+  to {
+    opacity: 0;
+    transform: translateY(var(--setup-to, calc(var(--setup-nudge) * -1)));
+  }
+}
+
+/* A line replaced by the next one: the new phrase settles in from just below
+   (the status line and the folder preview); the old one only drifts out when
+   its row is folding away. */
+@keyframes setup-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--setup-rise) * 0.5));
+  }
+}
+
+@keyframes setup-line-out {
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--setup-rise) * -0.5));
+  }
+}
+
+/* ── Progress deck ──
+   Bottom zone shared by the installer progress and the removal screen: a head
+   row (heading on the left, reported percent on the right), the status line,
+   the bar, then the actions, pushed down to the window edge. The empty space
+   above the stack is deliberate. Setup's failure notice floats above it;
+   removal keeps its notice in the stack instead. */
+.progress-bottom {
   position: relative;
   margin-top: auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+/* Focus is handed to this region when the install starts, so the next Tab
+   reaches the actions; the ring belongs to controls, not to the region. */
+.progress-bottom:focus {
+  outline: none;
+}
+
+/* Title row: the phase heading on the left, the reported percent on the right
+   on the same baseline. The percent is for sighted reading; the bar carries
+   the same value for assistive tech. */
+.progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.progress-title {
+  min-width: 0;
+  text-wrap: balance;
+}
+
+.progress-percent {
+  flex: none;
+  color: var(--on-surface-muted);
+  font-size: var(--title-medium-size);
+  line-height: var(--title-medium-line);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Deck entrance: the rows rise one after another with the setup stagger, the
+   same choreography as the removal screen — head row, status, bar, actions.
+   Setup's status and action rows keep their own folds; the notice overlay is
+   not a deck row and rises as soon as it appears. */
+.setup-view[data-state='enter'] .progress-bottom > * {
+  animation: setup-rise var(--setup-enter) var(--ease-emphasized-decelerate) both;
+}
+
+.setup-view[data-state='enter'] .progress-bottom > .progress-head {
+  animation-delay: var(--setup-lead);
+}
+
+.setup-view[data-state='enter'] .progress-bottom > .setup-status {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger));
+}
+
+.setup-view[data-state='enter'] .progress-bottom > .progress {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 2);
+}
+
+.setup-view[data-state='enter'] .progress-bottom > .setup-actions-slot {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger) * 3);
+}
+
+/* The failure notice floats above the deck; it rises into place while the
+   bar and actions re-arrange underneath it. */
+.setup-notice {
+  animation: setup-rise var(--setup-enter) var(--ease-emphasized-decelerate) both;
+}
+
+/* ── Folding rows ──
+   The status line and the action slot move in and out of the bottom stack: a
+   row grows from nothing and folds back on grid-template-rows, so the bar
+   above them never jumps. A closed row cancels the flex gap it would leave. */
+.setup-status,
+.setup-actions-slot {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: calc(var(--space-3) * -1);
+  /* One curve both ways: when the status line and the action slot trade places
+     in the same beat, the bar above them travels in one direction only. */
+  transition:
+    grid-template-rows var(--setup-enter) var(--ease-standard),
+    margin-top var(--setup-enter) var(--ease-standard);
+}
+
+.setup-status[data-open='true'],
+.setup-actions-slot[data-open='true'] {
+  grid-template-rows: 1fr;
+  margin-top: 0;
+}
+
+.setup-status-clip,
+.setup-actions-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Room for the 2px focus ring with its 2px offset, taken back out with
+   negative margins so the layout box stays the control's own. */
+.setup-actions-clip {
+  padding: 4px;
+  margin: -4px;
 }
 
 .progress {
@@ -934,28 +1739,58 @@ a:hover {
   overflow: hidden;
 }
 
+/* The bar follows the work at a steady pace; when the install ends, its fill
+   takes the colour of the ending — the success green or the error red. */
 .progress-fill {
   height: 100%;
   background: var(--primary);
   border-radius: inherit;
-  transition: width var(--duration-medium2) var(--ease-emphasized-decelerate);
+  transition:
+    width var(--setup-progress) var(--ease-standard),
+    background-color var(--setup-enter) var(--ease-standard);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .progress-fill {
-    transition: none;
-  }
+.progress[data-tone='done'] .progress-fill {
+  background: var(--status-ok-dot);
 }
 
+.progress[data-tone='failed'] .progress-fill {
+  background: var(--status-error-dot);
+}
+
+/* One line whose phrase can be replaced without changing the row's height. */
 .setup-message {
   margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   color: var(--on-surface-muted);
   font-size: var(--body-small-size);
   line-height: var(--body-small-line);
-  text-align: center;
-  white-space: nowrap;
+  /* Left-aligned under the deck's title row, the same line the removal
+     status runs on. */
+  text-align: left;
+}
+
+.setup-message > span {
+  grid-area: 1 / 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setup-message[data-tone='done'] {
+  color: var(--status-ok-fg);
+}
+
+.setup-message-in {
+  animation: setup-line-in var(--setup-swap) var(--ease-emphasized-decelerate) both;
+}
+
+/* Only used when the line itself is going away (failure): the phrase drifts
+   out while the row folds. */
+.setup-message-leave {
+  animation: setup-line-out var(--setup-swap) var(--ease-emphasized-accelerate) both;
 }
 
 .setup-note {
@@ -965,13 +1800,472 @@ a:hover {
   line-height: var(--body-small-line);
 }
 
+/* Welcome and folder panels are centred inside their view, the way the screen
+   has always held up at any window height without shifting the header. */
+.setup-panel {
+  margin: auto 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Focus moves to the panel when a step returns; the ring belongs to controls. */
+.setup-panel:focus {
+  outline: none;
+}
+
+.setup-title {
+  margin: 0;
+  font-size: var(--headline-small-size);
+  line-height: var(--headline-small-line);
+  font-weight: var(--weight-medium);
+}
+
+.setup-sub {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+}
+
+/* Welcome opt-in: one quiet row under the copy. The native checkbox fills
+   the row invisibly so clicks, Space and focus stay its own; the visible box
+   is a small rounded square in the paper language that fills with the accent
+   and settles its tick. The row hugs the left edge while its hover tint
+   reaches a few pixels outside, clear of the card's buttons. */
+.setup-check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 44px;
+  margin: var(--space-1) 0 0 calc(var(--space-2) * -1);
+  padding: 0 var(--space-3) 0 var(--space-2);
+  border-radius: var(--radius-inner);
+  color: var(--on-surface);
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.setup-check-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.setup-check-box {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 1.5px solid var(--outline);
+  border-radius: var(--shape-extra-small);
+  background: var(--surface-card);
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+/* The tick is drawn, not a glyph: it settles into the filled box with the
+   emphasized curve while the box changes colour with the standard one. */
+.setup-check-box::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  margin-top: -2px;
+  border: solid var(--on-primary);
+  border-width: 0 1.8px 1.8px 0;
+  opacity: 0;
+  transform: translateY(1px) rotate(45deg) scale(0.6);
+  transition:
+    opacity var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-emphasized-decelerate);
+}
+
+@media (hover: hover) {
+  .setup-check:hover:not([data-disabled='true']) {
+    background: var(--surface-container);
+  }
+
+  .setup-check:hover:not([data-disabled='true'])
+    .setup-check-input:not(:checked)
+    + .setup-check-box {
+    border-color: color-mix(in srgb, var(--primary) 55%, var(--outline));
+  }
+}
+
+.setup-check-input:checked + .setup-check-box {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.setup-check-input:checked + .setup-check-box::after {
+  opacity: 1;
+  transform: translateY(1px) rotate(45deg) scale(1);
+}
+
+/* The ring sits on the visible box, not on the invisible native control. */
+.setup-check-input:focus-visible + .setup-check-box {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Locked while the install starts: the words quieten and the box takes the
+   disabled container, matching the buttons that are disabled with it. */
+.setup-check[data-disabled='true'] {
+  color: var(--disabled-content);
+  cursor: default;
+}
+
+.setup-check[data-disabled='true'] .setup-check-box {
+  border-color: transparent;
+  background: var(--disabled-container);
+}
+
+.setup-check[data-disabled='true'] .setup-check-input:checked + .setup-check-box::after {
+  border-color: var(--disabled-content);
+}
+
+.setup-panel .setup-actions {
+  margin-top: var(--space-4);
+}
+
+.path-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.path-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-inner);
+  background: var(--surface-bright);
+  color: var(--on-surface);
+  font-size: var(--body-small-size);
+}
+
+.path-input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+  border-color: var(--primary);
+}
+
+.path-browse {
+  flex: none;
+  padding: 0 var(--space-4);
+}
+
+.path-note {
+  margin: var(--space-1) 0 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Only a folder picked from the dialog replays the preview line; typing
+   changes the text in place and animates nothing. */
+.path-note-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-note-text[data-fresh='true'] {
+  animation: setup-line-in var(--setup-swap) var(--ease-emphasized-decelerate) both;
+}
+
+.path-note.path-error {
+  color: var(--danger-text);
+  white-space: normal;
+  --setup-from: calc(var(--setup-rise) * 0.5);
+  animation: setup-rise var(--setup-swap) var(--ease-emphasized-decelerate) both;
+}
+
 .setup-actions {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
+.setup-actions-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+/* One action folding out of the column (the primary button after a successful
+   install in the home window): the same grid-row fold, with the gap after it
+   cancelled while closed. */
+.setup-actions-item {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin-bottom: 0;
+  transition:
+    grid-template-rows var(--setup-enter) var(--ease-standard),
+    margin-bottom var(--setup-enter) var(--ease-standard);
+}
+
+.setup-actions-item[data-open='false'] {
+  grid-template-rows: 0fr;
+  margin-bottom: calc(var(--space-3) * -1);
+}
+
 .setup-actions .btn {
   width: 100%;
   min-height: 44px;
+}
+
+.setup-actions a.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Reduced motion: entrances are off outright, not merely shortened — a 1ms
+   keyframe still holds its first frame for a paint. Everything inside a step
+   is on screen the moment it arrives; state changes (folds, bar, sheet) already
+   collapse through the setup durations above. */
+@media (prefers-reduced-motion: reduce) {
+  .setup-shell .setup-view,
+  .setup-shell .setup-view * {
+    animation: none !important;
+  }
+
+  /* State colours land at once too, the tick included. */
+  .setup-check,
+  .setup-check-box,
+  .setup-check-box::after {
+    transition: none;
+  }
+}
+
+/* ── Removal screen ──
+   «Удалить SenBoost» on screen from the confirmation to the end: the setup
+   progress screen run backwards, in the same paper window and with the same
+   motion. The shell, brand header, view grid, progress deck (head row with
+   the percentage, status line, bar) and action fold are the setup's own; only
+   the phases differ: removal progress at the bottom — on success its heading
+   rolls to «Прощайте!» like the header drum and the app quits itself — and a
+   calm failure with the stopped red bar and two ways out. The header stands
+   still while the views share one grid cell, so a phase change moves no
+   geometry in the window. */
+
+.remove-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--surface);
+  color: var(--on-surface);
+  /* Fits 520×520 and the 360×520 minimum without scrolling; a shorter window
+     falls back to an inner scroll instead of clipping the failure actions. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.remove-screen:focus {
+  outline: none;
+}
+
+/* Bottom stacks of the working and failed views are the shared progress deck
+   (.progress-bottom in the setup section): its rows enter one after another
+   with the setup stagger, and a leaving view drops them all at once (the shared
+   leave rule). In the failure view the notice takes the second row of the deck,
+   between the head row and the stopped bar. */
+.setup-view[data-state='enter'] .progress-bottom > .remove-notice {
+  animation-delay: calc(var(--setup-lead) + var(--setup-stagger));
+}
+
+/* The failed view's actions fold open with the grid-row fold instead of a
+   rise, so the buttons slide out under the stopped bar without a second
+   motion. Setup's action row keeps its deck rise: it runs while the slot is
+   still folded and has settled long before an ending opens it. */
+.remove-screen .setup-view[data-state='enter'] .progress-bottom > .setup-actions-slot {
+  animation: none;
+}
+
+/* Failure notice: the same calm notice the setup uses, in the stack above the
+   stopped bar, with no overlay and no shadow. */
+.remove-notice {
+  min-width: 0;
+}
+
+.remove-notice .notice {
+  width: 100%;
+}
+
+/* Farewell: the working heading is a one-line drum like the section title in
+   the app header. When removal finishes it rolls from «Удаление SenBoost» to
+   «Прощайте!», then the screen calls AppService.Quit after a short beat. */
+.remove-drum {
+  display: block;
+  height: var(--headline-small-line);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.remove-drum-track {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  transform: translateY(0);
+  transition: transform var(--duration-medium2) var(--ease-emphasized-decelerate);
+}
+
+.remove-drum[data-farewell='true'] .remove-drum-track {
+  transform: translateY(calc(var(--headline-small-line) * -1));
+}
+
+.remove-drum-label {
+  display: block;
+  height: var(--headline-small-line);
+  line-height: var(--headline-small-line);
+  white-space: nowrap;
+  opacity: 0.4;
+  transition: opacity var(--duration-short4) var(--ease-standard);
+}
+
+.remove-drum[data-farewell='false'] .remove-drum-label:first-child,
+.remove-drum[data-farewell='true'] .remove-drum-label:last-child {
+  opacity: 1;
+}
+
+/* Reduced motion: every view is on screen the moment it arrives. The setup
+   block already stops the views' entrances and collapses their durations;
+   the removal adds its folds, bars and status swaps. */
+@media (prefers-reduced-motion: reduce) {
+  .remove-screen,
+  .remove-screen * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ── Scrollbars ──
+   One quiet scrollbar for every surface of the app that actually scrolls:
+   the screen column (.screen: long settings, narrow or short windows), the
+   strategy list, the journal field inside the dialog (.log, also carrying
+   .log-dialog-log), the setup log sheet, the uninstall question when a short
+   window makes it scroll, and the removal screen when it falls back to an
+   inner scroll. No other element in the app scrolls, so inputs and selects
+   keep their own internals.
+
+   The palette is the theme's muted ink, not the accent: the gutter is 10px
+   with a transparent track, corner and arrow buttons, and a 6px pill made by
+   drawing the thumb with a 2px transparent border and clipping the fill to
+   the content box. Rest is a quiet tone that is still clear on surface,
+   surface-bright and the deeper journal field in both themes; hover and
+   press only deepen the same ink. No shadows, no transitions: the pill
+   changes at once.
+
+   Chromium/WebView2 and WebKit (WKWebView, WebKitGTK) render the
+   ::-webkit-scrollbar rules. Engines without those pseudo-elements get the
+   standard scrollbar-width/scrollbar-color fallback; it sits behind
+   @supports on purpose, because Chromium 121+ lets the standard properties
+   win over the WebKit pseudo-elements, which would drop the custom gutter
+   and pill. Overflow, wheel/keyboard/trackpad scrolling and the scroll-follow
+   scripts stay untouched. */
+
+@supports not selector(::-webkit-scrollbar) {
+  .screen,
+  .strategy-list,
+  .log,
+  .log-sheet-body,
+  .uninstall-dialog,
+  .remove-screen {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+.screen::-webkit-scrollbar,
+.strategy-list::-webkit-scrollbar,
+.log::-webkit-scrollbar,
+.log-sheet-body::-webkit-scrollbar,
+.uninstall-dialog::-webkit-scrollbar,
+.remove-screen::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+  background: transparent;
+}
+
+.screen::-webkit-scrollbar-track,
+.strategy-list::-webkit-scrollbar-track,
+.log::-webkit-scrollbar-track,
+.log-sheet-body::-webkit-scrollbar-track,
+.uninstall-dialog::-webkit-scrollbar-track,
+.remove-screen::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.screen::-webkit-scrollbar-thumb,
+.strategy-list::-webkit-scrollbar-thumb,
+.log::-webkit-scrollbar-thumb,
+.log-sheet-body::-webkit-scrollbar-thumb,
+.uninstall-dialog::-webkit-scrollbar-thumb,
+.remove-screen::-webkit-scrollbar-thumb {
+  border: var(--scrollbar-inset) solid transparent;
+  border-radius: var(--shape-full);
+  background-color: var(--scrollbar-thumb);
+  background-clip: content-box;
+}
+
+.screen::-webkit-scrollbar-thumb:hover,
+.strategy-list::-webkit-scrollbar-thumb:hover,
+.log::-webkit-scrollbar-thumb:hover,
+.log-sheet-body::-webkit-scrollbar-thumb:hover,
+.uninstall-dialog::-webkit-scrollbar-thumb:hover,
+.remove-screen::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.screen::-webkit-scrollbar-thumb:active,
+.strategy-list::-webkit-scrollbar-thumb:active,
+.log::-webkit-scrollbar-thumb:active,
+.log-sheet-body::-webkit-scrollbar-thumb:active,
+.uninstall-dialog::-webkit-scrollbar-thumb:active,
+.remove-screen::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+
+.screen::-webkit-scrollbar-button,
+.strategy-list::-webkit-scrollbar-button,
+.log::-webkit-scrollbar-button,
+.log-sheet-body::-webkit-scrollbar-button,
+.uninstall-dialog::-webkit-scrollbar-button,
+.remove-screen::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.screen::-webkit-scrollbar-corner,
+.strategy-list::-webkit-scrollbar-corner,
+.log::-webkit-scrollbar-corner,
+.log-sheet-body::-webkit-scrollbar-corner,
+.uninstall-dialog::-webkit-scrollbar-corner,
+.remove-screen::-webkit-scrollbar-corner {
+  background: transparent;
 }

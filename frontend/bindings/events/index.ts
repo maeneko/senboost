@@ -9,6 +9,11 @@ import type {} from "../github.com/wailsapp/wails/v3/internal/eventdata.js";
 import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 
 /**
+ * Name of the custom event "app:open-setup".
+ */
+export const AppOpenSetup = "app:open-setup";
+
+/**
  * Name of the custom event "engine:log".
  */
 export const EngineLog = "engine:log";

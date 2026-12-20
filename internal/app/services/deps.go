@@ -25,5 +25,24 @@ type Deps struct {
 	Version       string
 	SetupMode     bool
 	TrayAvailable bool
-	Quit          func()
+	// LegacySetup marks a standalone setup window opened next to an older
+	// installation (installed version differs from this build). It runs
+	// without taking the single-instance lock, closes the old app before
+	// installing, and hands over to a freshly launched installed app.
+	LegacySetup bool
+	// CloseRunningApp stops the older running SenBoost app in legacy setup
+	// mode; nil or non-legacy mode is a no-op.
+	CloseRunningApp func() error
+	// Live versions let an in-place setup process flip into the main app
+	// without recreating the services.
+	SetupModeLive     func() bool
+	TrayAvailableLive func() bool
+	EnterApp          func() error
+	Quit              func()
+	// Restart launches a fresh copy of the installed app once this process
+	// (pid) exits and quits this window without stopping the running helper.
+	Restart func(pid int, appPath string) error
+	// SetAlwaysOnTop raises or lowers the application window; setup keeps it
+	// on top while an install, update or reinstall is in progress.
+	SetAlwaysOnTop func(bool)
 }

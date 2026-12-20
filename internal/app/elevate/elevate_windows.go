@@ -22,8 +22,9 @@ func run(helperPath string, args []string) error {
 	if err != nil {
 		return err
 	}
-	// SW_SHOWNORMAL
-	return windows.ShellExecute(0, verb, file, argPtr, nil, 1)
+	// The helper is a console binary: hide its window even though UAC still
+	// prompts for elevation.
+	return windows.ShellExecute(0, verb, file, argPtr, nil, windows.SW_HIDE)
 }
 
 func quoteWindowsArgs(args []string) string {

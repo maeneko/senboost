@@ -1,17 +1,38 @@
+import type { RefObject } from 'react'
 import icon from '../assets/senboost-icon.png'
+import { LogIcon, TrashIcon } from './icons'
 
 export type Screen = 'home' | 'settings' | 'strategies'
 
-const SCREEN_TITLE: Record<Exclude<Screen, 'home'>, string> = {
+/* Settings renders the hint under this id for assistive tech only; the header
+   trash points at it with aria-describedby while removal is unavailable. */
+export const UNINSTALL_HINT_ID = 'settings-uninstall-hint'
+
+const SCREEN_TITLE: Record<Screen, string> = {
+  home: 'SenBoost',
   settings: 'Настройки',
   strategies: 'Стратегии',
 }
 
+/* The drum is one continuous strip. Home rests in the middle, so a trip to
+   either sub-screen and back is always one line of travel and the title never
+   rolls past a third, unrelated name. */
+const DRUM: Screen[] = ['settings', 'home', 'strategies']
+
 interface AppHeaderProps {
   screen: Screen
-  version: string
   onOpenSettings: () => void
   onBack: () => void
+  /* Settings-only controls: the journal and the destructive action live in the
+     header now. The refs point at the two buttons so the dialogs can give
+     focus back to the trigger that opened them, and the trash describes itself
+     with the hidden hint while removal is unavailable. */
+  journalTriggerRef: RefObject<HTMLButtonElement>
+  uninstallTriggerRef: RefObject<HTMLButtonElement>
+  uninstallReady: boolean
+  uninstallHint: string
+  onOpenJournal: () => void
+  onOpenUninstall: () => void
 }
 
 /* Material icons, 24 grid, filled with currentColor. */
@@ -32,39 +53,67 @@ function BackIcon() {
 }
 
 /**
- * Shell header. Home keeps the wordmark and adds the settings button in the far
- * right slot; every other screen swaps the wordmark for a back button and the
- * screen title, so the header height never changes between screens. The app
- * version sits next to the gear as quiet mono text — no chip, so nothing
- * competes with the only control in the header.
+ * Shell header. The left slot holds the brand icon on home and the back button
+ * everywhere else; both share one 44px cell, so the title next to them never
+ * shifts sideways. The title itself is a vertical drum: «Настройки», «SenBoost»
+ * and «Стратегии» sit on one strip under a one-line window and the strip rolls
+ * to the current screen instead of remounting or fading. On the right, home has
+ * the gear; Settings trades it for two quiet icon buttons — journal and the
+ * trash that asks to remove SenBoost — so the version stays only in its status
+ * card and no text crowds the title.
  */
-export default function AppHeader({ screen, version, onOpenSettings, onBack }: AppHeaderProps) {
+export default function AppHeader({
+  screen,
+  onOpenSettings,
+  onBack,
+  journalTriggerRef,
+  uninstallTriggerRef,
+  uninstallReady,
+  uninstallHint,
+  onOpenJournal,
+  onOpenUninstall,
+}: AppHeaderProps) {
   return (
     <header className="app-header">
-      {screen === 'home' ? (
-        <div className="brand">
-          <img className="brand-icon" src={icon} alt="" aria-hidden="true" />
-          SenBoost
+      <div className="header-lead">
+        <div className="header-slot">
+          {screen === 'home' ? (
+            <img className="brand-icon" src={icon} alt="" aria-hidden="true" />
+          ) : (
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onBack}
+              aria-label="Назад"
+              title="Назад"
+            >
+              <BackIcon />
+            </button>
+          )}
         </div>
-      ) : (
-        <div className="header-lead">
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onBack}
-            aria-label="Назад"
-            title="Назад"
-          >
-            <BackIcon />
-          </button>
-          <span className="header-title">{SCREEN_TITLE[screen]}</span>
+
+        {/* What a screen reader reads and hears on a screen change; the drum
+            below is decorative and hidden from the accessibility tree. */}
+        <span className="sr-only" role="status">
+          {SCREEN_TITLE[screen]}
+        </span>
+
+        <div className="header-drum" data-screen={screen} aria-hidden="true">
+          <div className="header-drum-track">
+            {DRUM.map((item) => (
+              <span
+                key={item}
+                className="header-drum-label"
+                data-active={item === screen ? 'true' : undefined}
+              >
+                {SCREEN_TITLE[item]}
+              </span>
+            ))}
+          </div>
         </div>
-      )}
+      </div>
 
       <div className="header-actions">
-        <span className="app-version" title={`SenBoost ${version}`}>
-          v{version}
-        </span>
         {screen === 'home' ? (
           <button
             type="button"
@@ -75,6 +124,34 @@ export default function AppHeader({ screen, version, onOpenSettings, onBack }: A
           >
             <GearIcon />
           </button>
+        ) : null}
+
+        {screen === 'settings' ? (
+          <>
+            <button
+              type="button"
+              className="icon-button"
+              ref={journalTriggerRef}
+              onClick={onOpenJournal}
+              aria-label="Журнал"
+              title="Журнал"
+              aria-haspopup="dialog"
+            >
+              <LogIcon />
+            </button>
+            <button
+              type="button"
+              className="icon-button icon-button-danger"
+              ref={uninstallTriggerRef}
+              onClick={onOpenUninstall}
+              disabled={!uninstallReady}
+              aria-label="Удалить SenBoost…"
+              title="Удалить SenBoost…"
+              aria-describedby={uninstallHint ? UNINSTALL_HINT_ID : undefined}
+            >
+              <TrashIcon />
+            </button>
+          </>
         ) : null}
       </div>
     </header>

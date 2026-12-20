@@ -4,7 +4,6 @@ package server
 
 import "net"
 
-// authorize is a no-op on Windows for the skeleton: named pipe instances use
-// the default DACL, which only grants the creating user and administrators.
-// A explicit SDDL is part of the privileged-helper hardening step.
+// authorize is a no-op on Windows: the named pipe security descriptor already
+// grants access to SYSTEM, Administrators and the user running the helper.
 func authorize(net.Conn) error { return nil }

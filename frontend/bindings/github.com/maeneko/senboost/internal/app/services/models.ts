@@ -20,3 +20,12 @@ export interface StrategyInfo {
     "name": string;
     "profiles": number;
 }
+
+/**
+ * UninstallInfo describes the detected installation for the settings screen.
+ */
+export interface UninstallInfo {
+    "installed": boolean;
+    "target": string;
+    "platform": string;
+}

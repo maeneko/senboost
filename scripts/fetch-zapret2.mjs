@@ -8,7 +8,8 @@
  *   bin/cygwin1.dll + DLLs   runtime next to the executable (Windows DLL search)
  *   cygwin1.dll, WinDivert.dll, WinDivert64.sys   also at the asset root
  *   lua/*.lua                blobs/zapret-lib/antidpi/wssize helpers
- *   lists/*.txt              Flowseal lists + the real ipset-all.txt
+ *   lists/*.txt              Flowseal lists, the real ipset-all.txt, and empty
+ *                            user override lists (winws2 requires them)
  *   META.json                source version, archive/ipset hashes, file count
  *
  * The real ipset list is NOT lists/ipset-all.txt from the release: that file is
@@ -53,6 +54,7 @@ const SUMS_FILE = join(ROOT, 'scripts', 'flowseal-2.0.0.sha256')
 const ENGINE_DLLS = ['cygwin1.dll', 'WinDivert.dll', 'WinDivert64.sys']
 
 const LISTS = ['list-general.txt', 'list-google.txt', 'list-exclude.txt', 'ipset-exclude.txt']
+const USER_LISTS = ['list-general-user.txt', 'list-exclude-user.txt', 'ipset-exclude-user.txt']
 
 function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex')
@@ -203,6 +205,12 @@ async function main() {
         sums,
         stats
       )
+    }
+
+    // Upstream's service.bat creates the optional user override files on its
+    // first run; winws2 refuses to start without them, so ship them empty.
+    for (const name of USER_LISTS) {
+      await writeFile(join(staging, 'lists', name), '')
     }
 
     // The release stub must not win: service.bat builds the real list from

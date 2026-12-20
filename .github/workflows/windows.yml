@@ -1,0 +1,306 @@
+name: windows-build
+
+# Windows-only CI/CD: builds the SenBoost Windows app, helper and
+# self-extracting installer, signs all three with Authenticode (SHA-256 +
+# timestamp), verifies the signatures and uploads the artifacts.
+#
+# Signing works out of the box with "simple" signing: when no certificate
+# secret is configured, a throwaway self-signed code-signing certificate is
+# generated on the runner for this build. To sign with a real trusted
+# certificate (no unknown-publisher warning on user PCs), add repository
+# secrets:
+#   WINDOWS_CERTIFICATE_BASE64   Base64-encoded code-signing .pfx/.p12 file
+#   WINDOWS_CERTIFICATE_PASSWORD Password for the .pfx (optional if none)
+#
+# Any certificate written to disk lives under RUNNER_TEMP and is removed in an
+# always() step at the end of the job.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: 1.26.x
+  NODE_VERSION: 20
+  WAILS3_VERSION: v3.1.0
+  SIGN_TIMESTAMP_URL: http://timestamp.digicert.com
+
+jobs:
+  windows:
+    name: Windows x64 (signed)
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Add Go bin to PATH
+        shell: pwsh
+        run: echo "$env:USERPROFILE\go\bin" >> $env:GITHUB_PATH
+
+      - name: Install wails3
+        shell: bash
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS3_VERSION }}
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Generate bindings
+        shell: bash
+        run: wails3 generate bindings
+
+      - name: Build Windows app
+        shell: bash
+        run: wails3 build
+
+      - name: Run Go tests
+        shell: bash
+        run: go test ./...
+
+      - name: Check layer boundaries
+        shell: bash
+        run: bash scripts/check-layers.sh
+
+      - name: Fetch zapret2 engine assets
+        shell: bash
+        run: node scripts/fetch-zapret2.mjs
+
+      - name: Build Windows helper
+        shell: bash
+        env:
+          GOOS: windows
+          CGO_ENABLED: "0"
+        run: go build -trimpath -buildvcs=false -ldflags="-w -s" -o bin/senboost-helper.exe ./cmd/senboost-helper
+
+      - name: Prepare signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64)) {
+            $certPath = Join-Path $env:RUNNER_TEMP 'senboost-signing.pfx'
+            $base64 = $env:WINDOWS_CERTIFICATE_BASE64 -replace '\s', ''
+            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($base64))
+            "SIGN_CERT_PATH=$certPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "SIGN_CERT_THUMBPRINT=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host 'Using the repository signing certificate.'
+            exit 0
+          }
+          # Simple signing: no repository certificate is configured, so make a
+          # throwaway self-signed code-signing certificate for this run. The
+          # files get real Authenticode signatures; Windows still shows an
+          # unknown publisher until a trusted certificate is added.
+          Import-Module PKI -ErrorAction Stop
+          $cert = New-SelfSignedCertificate `
+            -Type CodeSigningCert `
+            -Subject 'CN=SenBoost (self-signed)' `
+            -FriendlyName 'SenBoost CI signing' `
+            -CertStoreLocation 'Cert:\CurrentUser\My' `
+            -KeyAlgorithm RSA `
+            -KeyLength 2048 `
+            -HashAlgorithm SHA256 `
+            -KeyUsage DigitalSignature `
+            -NotAfter (Get-Date).AddDays(7)
+          "SIGN_CERT_PATH=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using a self-signed test certificate ($($cert.Thumbprint))."
+
+      - name: Locate signtool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $signtool = $cmd.Source }
+          }
+          if (-not $signtool) {
+            throw 'signtool.exe not found (Windows 10/11 SDK is required).'
+          }
+          "SIGNTOOL_PATH=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sign Windows binaries
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          SIGN_TIMESTAMP_URL: ${{ env.SIGN_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('bin/senboost.exe', 'bin/senboost-helper.exe')) {
+            $signArgs = @('sign', '/fd', 'SHA256')
+            if (-not [string]::IsNullOrWhiteSpace($env:SIGN_CERT_THUMBPRINT)) {
+              # Self-signed test certificate: no timestamp is needed.
+              $signArgs += @('/sha1', $env:SIGN_CERT_THUMBPRINT)
+            } else {
+              $signArgs += @('/f', $env:SIGN_CERT_PATH, '/tr', $env:SIGN_TIMESTAMP_URL, '/td', 'SHA256')
+              if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+                $signArgs += @('/p', $env:WINDOWS_CERTIFICATE_PASSWORD)
+              }
+            }
+            $signArgs += $file
+            Write-Host "Signing $file"
+            & $env:SIGNTOOL_PATH @signArgs
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file (exit $LASTEXITCODE)" }
+          }
+
+      - name: Stage Windows installer payload
+        shell: bash
+        run: node scripts/stage-windows.mjs
+
+      - name: Build self-extracting installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          makensis="/c/Program Files (x86)/NSIS/makensis.exe"
+          if [ ! -x "$makensis" ]; then makensis=makensis; fi
+          "$makensis" "/DSFX_STAGE=$GITHUB_WORKSPACE/stage/windows" build/windows/nsis/sfx.nsi
+
+      - name: Sign Windows installer
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          SIGN_TIMESTAMP_URL: ${{ env.SIGN_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = 'build/windows/nsis/SenBoost-Setup.exe'
+          $signArgs = @('sign', '/fd', 'SHA256')
+          if (-not [string]::IsNullOrWhiteSpace($env:SIGN_CERT_THUMBPRINT)) {
+            # Self-signed test certificate: no timestamp is needed.
+            $signArgs += @('/sha1', $env:SIGN_CERT_THUMBPRINT)
+          } else {
+            $signArgs += @('/f', $env:SIGN_CERT_PATH, '/tr', $env:SIGN_TIMESTAMP_URL, '/td', 'SHA256')
+            if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+              $signArgs += @('/p', $env:WINDOWS_CERTIFICATE_PASSWORD)
+            }
+          }
+          $signArgs += $file
+          Write-Host "Signing $file"
+          & $env:SIGNTOOL_PATH @signArgs
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file (exit $LASTEXITCODE)" }
+
+      - name: Verify Authenticode signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @('bin/senboost.exe', 'bin/senboost-helper.exe', 'build/windows/nsis/SenBoost-Setup.exe')
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+            Write-Host "$file : $($sig.Status) ($subject)"
+            if (-not $sig.SignerCertificate -or $sig.Status -eq 'NotSigned' -or $sig.Status -eq 'HashMismatch') {
+              throw "No valid Authenticode signature on $file (status: $($sig.Status))"
+            }
+            if ($sig.Status -ne 'Valid') {
+              Write-Warning "$file signature status is $($sig.Status): $($sig.StatusMessage)"
+            }
+          }
+
+      - name: Write SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rows = foreach ($file in @('bin/senboost.exe', 'bin/senboost-helper.exe', 'build/windows/nsis/SenBoost-Setup.exe')) {
+            "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower(), $file
+          }
+          $rows | Set-Content -Encoding ascii build/windows/nsis/SHA256SUMS.txt
+
+      - name: Remove signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'senboost-signing.pfx')
+          if (-not [string]::IsNullOrWhiteSpace($env:SIGN_CERT_THUMBPRINT)) {
+            Remove-Item -Force -ErrorAction SilentlyContinue "Cert:\CurrentUser\My\$($env:SIGN_CERT_THUMBPRINT)"
+          }
+
+      - name: Upload signed Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: senboost-windows-signed
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            bin/senboost.exe
+            bin/senboost-helper.exe
+            build/windows/nsis/SenBoost-Setup.exe
+            build/windows/nsis/SHA256SUMS.txt
+            stage/windows/VERSION
+
+  release:
+    name: Publish GitHub Release
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: senboost-windows-signed
+          path: release
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          cp release/build/windows/nsis/SenBoost-Setup.exe assets/SenBoost-Setup.exe
+          # End users only need the installer: senboost.exe and
+          # senboost-helper.exe are bundled inside it.
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          args=(--title "SenBoost ${tag}" --generate-notes)
+          if [[ "${tag}" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            # Drop the old checksum asset from releases published before the
+            # installer-only release layout.
+            gh release delete-asset "${tag}" SHA256SUMS.txt --yes >/dev/null 2>&1 || true
+            gh release upload "${tag}" assets/* --clobber
+          else
+            gh release create "${tag}" "${args[@]}" assets/*
+          fi

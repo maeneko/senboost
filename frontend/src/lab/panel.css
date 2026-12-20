@@ -72,7 +72,8 @@ input {
   text-transform: uppercase;
 }
 
-.lab-group .seg + .seg {
+.lab-group .seg + .seg,
+.lab-actions + .seg {
   margin-top: 8px;
 }
 
@@ -100,6 +101,7 @@ input {
   color: #4b5563;
   font-size: 12px;
   font-weight: 550;
+  white-space: nowrap;
 }
 
 .seg button[data-active='true'] {
@@ -180,6 +182,10 @@ input:disabled {
   margin-top: 10px;
   color: #4b5563;
   font-size: 12px;
+}
+
+.lab-check + .lab-check {
+  margin-top: 6px;
 }
 
 .lab-check input {

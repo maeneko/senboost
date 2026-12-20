@@ -66,13 +66,13 @@ func TestBuildWinws2ArgsALT(t *testing.T) {
 		"--wf-udp-out=443,19294-19344,50000-50100,12",
 		"--wf-tcp-empty=1",
 		"--ipcache-hostname=1",
-		`--lua-init=@"` + lua + `wssize-compensate.lua"`,
-		`--lua-init=@"` + lua + `wssize-retry.lua"`,
-		`--lua-init=@"` + lua + `blobs.lua"`,
-		`--lua-init=@"` + lua + `zapret-lib.lua"`,
-		`--lua-init=@"` + lua + `zapret-antidpi.lua"`,
+		`--lua-init=@` + lua + `wssize-compensate.lua`,
+		`--lua-init=@` + lua + `wssize-retry.lua`,
+		`--lua-init=@` + lua + `blobs.lua`,
+		`--lua-init=@` + lua + `zapret-lib.lua`,
+		`--lua-init=@` + lua + `zapret-antidpi.lua`,
 		"--template=i",
-		`--ipset-exclude="` + lists + `ipset-exclude.txt"`,
+		`--ipset-exclude=` + lists + `ipset-exclude.txt`,
 	}
 	if len(args) < len(wantPrefix) {
 		t.Fatalf("args = %d, want >= %d", len(args), len(wantPrefix))
@@ -89,9 +89,16 @@ func TestBuildWinws2ArgsALT(t *testing.T) {
 		if strings.Contains(arg, "%") {
 			t.Fatalf("unresolved placeholder %q", arg)
 		}
+		if strings.Contains(arg, `"`) {
+			t.Fatalf("literal batch quote in argv %q", arg)
+		}
 	}
-	if !strings.Contains(strings.Join(args, "\n"), "--name=GooglevideoWS") {
+	joined := strings.Join(args, "\n")
+	if !strings.Contains(joined, "--name=GooglevideoWS") {
 		t.Fatal("YoutubeWS profile is missing")
+	}
+	if !strings.Contains(joined, "--name=Domain Quic") {
+		t.Fatal("quoted profile name was not normalized to one argv element")
 	}
 }
 

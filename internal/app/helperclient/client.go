@@ -28,6 +28,7 @@ var ErrDisconnected = errors.New("helper connection lost")
 type Client struct {
 	addr     string
 	noSpawn  bool
+	spawnOff atomic.Bool
 	timeout  time.Duration
 	link     contract.LinkState
 	linkMu   sync.RWMutex
@@ -74,6 +75,13 @@ func New(addr string) *Client {
 
 // Addr returns the socket / pipe address.
 func (c *Client) Addr() string { return c.addr }
+
+// SetSpawnEnabled turns auto-spawning of the helper on or off. Uninstall turns
+// it off so the reconnect loop cannot start the helper again while its files
+// are being removed.
+func (c *Client) SetSpawnEnabled(enabled bool) {
+	c.spawnOff.Store(!enabled)
+}
 
 // Link returns the last known link state.
 func (c *Client) Link() contract.LinkState {
@@ -250,12 +258,12 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-// maybeSpawn starts a development helper next to the GUI binary when none is
-// running. This keeps `wails3 run` self-contained; production launches the
-// installed service instead. The helper picks winws2 on Windows and the fake
-// engine elsewhere when asked for --engine=auto.
+// maybeSpawn starts the helper when none is running. On Windows the helper is
+// launched elevated (hidden through UAC) because winws2 needs administrator
+// rights; on other platforms it stays a sibling development process. The
+// helper picks winws2 on Windows and the fake engine elsewhere for --engine=auto.
 func (c *Client) maybeSpawn(ctx context.Context) error {
-	if c.noSpawn {
+	if c.noSpawn || c.spawnOff.Load() {
 		return errors.New("helper auto-spawn disabled")
 	}
 	c.spawnMu.Lock()
@@ -267,16 +275,12 @@ func (c *Client) maybeSpawn(ctx context.Context) error {
 	if path == "" {
 		return errors.New("helper binary not found")
 	}
-	cmd := exec.CommandContext(ctx, path, "serve", "--engine=auto", "--socket", c.addr)
-	cmd.Env = os.Environ()
-	configureSpawn(cmd)
-	if err := cmd.Start(); err != nil {
+	c.lastSpawn = time.Now()
+	if err := startHelper(ctx, path, []string{"serve", "--engine=auto", "--socket", c.addr}); err != nil {
 		return fmt.Errorf("spawn helper: %w", err)
 	}
-	c.lastSpawn = time.Now()
-	go func() { _ = cmd.Wait() }()
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(helperSpawnWait)
 	for time.Now().Before(deadline) {
 		conn, err := dialSocket(c.addr, 200*time.Millisecond)
 		if err == nil {

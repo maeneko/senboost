@@ -9,6 +9,9 @@ const (
 	EventListsChanged  = "lists:changed"
 	EventHelperLink    = "helper:link"
 	EventSetupProgress = "setup:progress"
+	// EventOpenSetup asks a running app window to switch to the setup /
+	// maintenance screen when the installer is launched as a second instance.
+	EventOpenSetup = "app:open-setup"
 )
 
 // LinkState is the payload of helper:link.

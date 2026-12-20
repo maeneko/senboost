@@ -131,6 +131,11 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		if !writeJSON(rw.Writer, resp) {
 			return
 		}
+		if req.Cmd == contract.CmdShutdown && resp.OK && s.Dispatch.Shutdown != nil {
+			// The response is already flushed; let the process exit after it.
+			go s.Dispatch.Shutdown()
+			return
+		}
 	}
 	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
 		s.Logger.Debug("helper connection ended", "error", err)

@@ -21,6 +21,7 @@ var catalogJSON []byte
 type Strategy struct {
 	ID   string   `json:"id"`
 	Name string   `json:"name"`
+	File string   `json:"file"`
 	Args []string `json:"args"`
 }
 

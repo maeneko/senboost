@@ -1,7 +1,7 @@
 // Command senboost-helper is the privileged side of SenBoost.
 //
 //	senboost-helper serve [--engine=auto|fake] [--socket PATH]
-//	senboost-helper setup [--target DIR] [--source FILE] [--assets DIR] [--progress FILE]
+//	senboost-helper setup [--target DIR] [--source FILE] [--app FILE] [--assets DIR] [--shortcuts] [--desktop-shortcut] [--progress FILE] [--serve]
 //	senboost-helper remove [--target DIR] [--progress FILE]
 //	senboost-helper version
 //	senboost-helper --smoke [--cycle]
@@ -18,6 +18,8 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -67,7 +69,7 @@ func run(args []string) error {
 
 const usage = `senboost-helper commands:
   serve [--engine=auto|fake] [--socket PATH]  run the helper server
-  setup [--target DIR] [--progress F]         install helper + service stub
+  setup [--target DIR] [--app F] [--progress F] [--serve] install app + helper + service stub
   remove [--target DIR] [--progress F]        remove the installation
   version                                     print the helper version
   --smoke [--cycle]                           connect and send hello (CI smoke)
@@ -76,6 +78,24 @@ const usage = `senboost-helper commands:
 func usageError() error {
 	fmt.Fprint(os.Stderr, usage)
 	return errors.New("unknown or missing command")
+}
+
+// siblingApp finds the GUI binary that ships next to the helper in the
+// installer payload, so `senboost-helper setup` installs both by default.
+func siblingApp() string {
+	name := "senboost"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	candidate := filepath.Join(filepath.Dir(exe), name)
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		return candidate
+	}
+	return ""
 }
 
 func serve(args []string) error {
@@ -122,8 +142,11 @@ func serve(args []string) error {
 	}
 	logger.Info("helper listening", "addr", addr, "engine", eng.Status().Backend, "assets", appdir.Zapret2Dir(), "pid", os.Getpid())
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
+	dispatch.Shutdown = cancel
 
 	if cfg.Get().AutoStart {
 		go func() {
@@ -147,8 +170,12 @@ func install(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	source := fs.String("source", "", "helper binary to install (default: this executable)")
+	app := fs.String("app", "", "GUI binary to install (default: sibling senboost)")
 	assets := fs.String("assets", "", "optional assets directory")
+	shortcuts := fs.Bool("shortcuts", false, "create Start Menu shortcuts (Windows)")
+	desktopShortcut := fs.Bool("desktop-shortcut", false, "also create the desktop shortcut (Windows)")
 	progressPath := fs.String("progress", "", "JSONL progress file")
+	serveAfter := fs.Bool("serve", false, "after a successful install keep the installed helper serving")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -158,13 +185,28 @@ func install(args []string) error {
 	}
 	defer rep.Close()
 
+	appSource := *app
+	if appSource == "" {
+		appSource = siblingApp()
+	}
 	manifest, err := setup.Install(setup.Options{
-		Target:    *target,
-		Source:    *source,
-		AssetsDir: *assets,
-		Version:   contract.HelperVersion,
-		Progress:  rep,
+		Target:          *target,
+		Source:          *source,
+		AppSource:       appSource,
+		AssetsDir:       *assets,
+		Shortcuts:       *shortcuts,
+		DesktopShortcut: *desktopShortcut,
+		Version:         contract.HelperVersion,
+		Progress:        rep,
 	})
+	if err == nil && *serveAfter {
+		// Leave the newly installed helper running as a child of this
+		// elevated process: it inherits the admin token, so the GUI can
+		// connect without triggering a second UAC prompt.
+		if serveErr := serveInstalledHelper(manifest.HelperPath); serveErr != nil {
+			fmt.Fprintln(os.Stderr, "senboost-helper: start installed helper:", serveErr)
+		}
+	}
 	rep.Finish(err)
 	if err != nil {
 		return err

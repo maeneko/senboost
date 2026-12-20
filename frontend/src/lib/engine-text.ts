@@ -27,20 +27,6 @@ export const POWER_LABEL: Record<EngineState, string> = {
   error: 'Включить обход заново',
 }
 
-/** Russian plural picker: 1 профиль, 2 профиля, 5 профилей. */
-export function plural(count: number, one: string, few: string, many: string): string {
-  const mod10 = count % 10
-  const mod100 = count % 100
-  if (mod10 === 1 && mod100 !== 11) return one
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few
-  return many
-}
-
-/** Caption above the strategy list: "24 стратегии". */
-export function strategyCount(count: number): string {
-  return `${count} ${plural(count, 'стратегия', 'стратегии', 'стратегий')}`
-}
-
 export function errorText(error: unknown): string {
   if (typeof error === 'string') return error
   if (error && typeof error === 'object' && 'message' in error) {
@@ -88,9 +74,15 @@ export function setupError(raw: string | undefined): string {
   return SETUP_FALLBACK
 }
 
-export function formatTime(iso?: string): string {
+/** Elapsed time since the engine started, HH:MM:SS; '—' without a valid start. */
+export function formatElapsed(iso?: string, now: number = Date.now()): string {
   if (!iso) return '—'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const start = new Date(iso).getTime()
+  if (Number.isNaN(start)) return '—'
+  const total = Math.max(0, Math.floor((now - start) / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
 }

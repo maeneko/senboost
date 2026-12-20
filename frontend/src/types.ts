@@ -60,6 +60,12 @@ export interface SetupModeInfo {
   trayAvailable: boolean
 }
 
+export interface UninstallInfo {
+  installed: boolean
+  target: string
+  platform: string
+}
+
 export interface StrategyInfo {
   id: string
   name: string

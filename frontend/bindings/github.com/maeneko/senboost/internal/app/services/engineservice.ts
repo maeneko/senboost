@@ -29,6 +29,14 @@ export function Diagnostics(): $CancellablePromise<helperclient$0.Diagnostics> {
 }
 
 /**
+ * SenAWGRunning reports whether another bypass app (SenAWG) is running; the
+ * engine refuses to start while it is, and the home card shows the hint.
+ */
+export function SenAWGRunning(): $CancellablePromise<boolean> {
+    return $Call.ByID(1002201354);
+}
+
+/**
  * SetAutoStart toggles the helper engine's auto-start flag.
  */
 export function SetAutoStart(enabled: boolean): $CancellablePromise<contract$0.EngineStatus> {

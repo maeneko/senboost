@@ -128,6 +128,11 @@ func Expand(s Strategy, o Options) ([]string, error) {
 		expanded = strings.ReplaceAll(expanded, PlaceholderBin, binDir)
 		expanded = strings.ReplaceAll(expanded, PlaceholderGameFilterTCP, gameTCP)
 		expanded = strings.ReplaceAll(expanded, PlaceholderGameFilterUDP, gameUDP)
+		// Quotes in the Flowseal catalog are cmd.exe grouping for the .bat
+		// files, not part of argv. Go's Windows exec quotes whole arguments
+		// that contain spaces; carrying literal quotes makes winws2 read the
+		// backslash-escaped quote as part of a path ("bad file").
+		expanded = strings.ReplaceAll(expanded, `"`, "")
 		if strings.Contains(expanded, "%") {
 			return nil, fmt.Errorf("strategy %s: unresolved placeholder in %q", s.ID, expanded)
 		}
@@ -149,8 +154,8 @@ func youtubeWSOptions(luaDir string) []string {
 	return []string{
 		"--wf-tcp-empty=1",
 		"--ipcache-hostname=1",
-		`--lua-init=@"` + luaDir + `wssize-compensate.lua"`,
-		`--lua-init=@"` + luaDir + `wssize-retry.lua"`,
+		`--lua-init=@` + luaDir + `wssize-compensate.lua`,
+		`--lua-init=@` + luaDir + `wssize-retry.lua`,
 	}
 }
 

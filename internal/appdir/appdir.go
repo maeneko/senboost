@@ -74,6 +74,25 @@ func Zapret2Dir() string {
 	if dir := os.Getenv(EnvZapret2Dir); dir != "" {
 		return dir
 	}
+	// Installed helpers live in <install>/bin, with the engine in
+	// <install>/zapret2; prefer that copy over the machine-wide state dir when
+	// the user picked a custom install folder.
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for _, candidate := range []string{
+			filepath.Join(dir, "..", "zapret2"),
+			filepath.Join(dir, "zapret2"),
+		} {
+			for _, marker := range []string{
+				filepath.Join("bin", "winws2.exe"),
+				"zapret-rust",
+			} {
+				if info, err := os.Stat(filepath.Join(candidate, marker)); err == nil && !info.IsDir() {
+					return candidate
+				}
+			}
+		}
+	}
 	return filepath.Join(StateDir(), "zapret2")
 }
 

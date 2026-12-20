@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,11 +27,16 @@ import (
 // Version is the application version reported to the UI and installer.
 const Version = "1.0.0"
 
-// UniqueIDs for single-instance detection.
-const (
-	uniqueIDHome  = "com.senboost.app"
-	uniqueIDSetup = "com.senboost.setup"
-)
+// uniqueIDHome is shared by the installed app and the standalone installer, so
+// launching setup while the app is open hands over to the running window.
+const uniqueIDHome = "com.senboost.app"
+
+// setupHandoffExitCode is exited by a standalone setup process that handed its
+// launch over to the running app. The Windows SFX and the Linux .run script
+// keep the unpacked payload on disk for this code instead of deleting it, so
+// the maintenance window can actually install those new files. The running app
+// removes the payload after a successful install.
+const setupHandoffExitCode = 42
 
 func init() {
 	application.RegisterEvent[contract.EngineStatus](contract.EventEngineState)
@@ -34,6 +44,7 @@ func init() {
 	application.RegisterEvent[contract.ListsChanged](contract.EventListsChanged)
 	application.RegisterEvent[contract.LinkState](contract.EventHelperLink)
 	application.RegisterEvent[contract.SetupProgress](contract.EventSetupProgress)
+	application.RegisterEvent[application.Void](contract.EventOpenSetup)
 }
 
 type runOptions struct {
@@ -49,12 +60,35 @@ type runtime struct {
 	bus      *events.Bus
 	settings *settings.Store
 
-	trayAvailable bool
+	// setupService receives the payload directory of a standalone installer
+	// that handed over to this running window for maintenance.
+	setupService *services.SetupService
+
+	trayCapable   bool
+	trayAvailable atomic.Bool
+	setupMode     atomic.Bool
+	ctx           context.Context
+	cancel        context.CancelFunc
+	enterMu       sync.Mutex
 	forceQuit     atomic.Bool
+	restarting    atomic.Bool
 }
 
 // run builds and runs the Wails application. It blocks until the app exits.
 func run(assets application.AssetOptions, opts runOptions) error {
+	// Builds up to 1.0.0 hand a setup launch to their already running window
+	// and then keep installing their own old files. When the installed copy is
+	// a different (older) release, this setup process must stay standalone:
+	// it opens its own setup window, closes the old app before replacing its
+	// files, and launches the freshly installed app after a successful update.
+	legacySetup := false
+	if opts.setup {
+		if installedVersion, installed, payloadHandoff := services.InstalledRelease(); installed && (installedVersion != Version || !payloadHandoff) {
+			legacySetup = true
+			log.Printf("senboost: legacy installation %q (payload handoff %v) detected, running standalone takeover", installedVersion, payloadHandoff)
+		}
+	}
+
 	if err := appdir.EnsureStateDir(); err != nil {
 		log.Printf("senboost: cannot create state dir: %v", err)
 	}
@@ -90,15 +124,18 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	client.OnPush(bus.HandlePush)
 	client.OnLink(bus.EmitLink)
 
-	trayAvailable := tray.Available() && !opts.setup
+	trayCapable := tray.Available()
+	trayAvailable := trayCapable && !opts.setup
 	log.Printf("senboost: hidden=%v setup=%v tray=%v", opts.hidden, opts.setup, trayAvailable)
 
 	rt := &runtime{
-		client:        client,
-		bus:           bus,
-		settings:      st,
-		trayAvailable: trayAvailable,
+		client:      client,
+		bus:         bus,
+		settings:    st,
+		trayCapable: trayCapable,
 	}
+	rt.trayAvailable.Store(trayAvailable)
+	rt.setupMode.Store(opts.setup)
 
 	var theApp *application.App
 	autostart := services.Autostart{
@@ -111,27 +148,75 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		IsEnabled: func() (bool, error) { return theApp.Autostart.IsEnabled() },
 	}
 	deps := services.Deps{
-		Client:        client,
-		Bus:           bus,
-		Settings:      st,
-		Autostart:     autostart,
-		Version:       Version,
-		SetupMode:     opts.setup,
-		TrayAvailable: trayAvailable,
-		Quit:          func() { rt.quit() },
+		Client:            client,
+		Bus:               bus,
+		Settings:          st,
+		Autostart:         autostart,
+		Version:           Version,
+		SetupMode:         opts.setup,
+		LegacySetup:       legacySetup,
+		TrayAvailable:     trayAvailable,
+		SetupModeLive:     func() bool { return rt.setupMode.Load() },
+		TrayAvailableLive: func() bool { return rt.trayAvailable.Load() },
+		EnterApp:          func() error { return rt.enterApp() },
+		CloseRunningApp:   func() error { return closeRunningInstance() },
+		Quit:              func() { rt.quit() },
+		Restart: func(pid int, appPath string) error {
+			if err := services.LaunchAfterExit(pid, appPath); err != nil {
+				return err
+			}
+			// Quit without stopping the helper: the new helper started by
+			// setup stays connected for the freshly launched GUI. A short
+			// beat lets the green 100% success state register before closing.
+			rt.restarting.Store(true)
+			go func() {
+				time.Sleep(400 * time.Millisecond)
+				rt.quit()
+			}()
+			return nil
+		},
+		SetAlwaysOnTop: func(on bool) {
+			if rt.window != nil {
+				rt.window.SetAlwaysOnTop(on)
+			}
+		},
 	}
 
-	uniqueID := uniqueIDHome
+	instanceMode := "app"
 	url := "/"
 	width, height := 520, 520
 	title := "SenBoost"
 	resizable := true
+	singleData := map[string]string{"mode": instanceMode}
+	singleExitCode := 0
 	if opts.setup {
-		uniqueID = uniqueIDSetup
+		instanceMode = "setup"
 		url = "/setup.html"
-		width, height = 420, 300
 		title = "SenBoost — установка"
 		resizable = false
+		singleData["mode"] = instanceMode
+		// The unpacked installer payload sits next to this temporary setup
+		// executable. Pass that directory to the running app so Update and
+		// Reinstall replace the installed copy with these new files.
+		if exe, err := os.Executable(); err == nil {
+			singleData["payloadDir"] = filepath.Dir(exe)
+		}
+		singleExitCode = setupHandoffExitCode
+	}
+
+	setupService := services.NewSetupService(deps)
+	rt.setupService = setupService
+
+	var singleInstance *application.SingleInstanceOptions
+	if !legacySetup {
+		singleInstance = &application.SingleInstanceOptions{
+			UniqueID:       uniqueIDHome,
+			AdditionalData: singleData,
+			ExitCode:       singleExitCode,
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				rt.handleSecondInstance(data)
+			},
+		}
 	}
 
 	theApp = application.New(application.Options{
@@ -141,7 +226,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			application.NewService(services.NewEngineService(deps)),
 			application.NewService(services.NewListsService(deps)),
 			application.NewService(services.NewAppService(deps)),
-			application.NewService(services.NewSetupService(deps)),
+			application.NewService(setupService),
 		},
 		Assets: assets,
 		Mac: application.MacOptions{
@@ -154,12 +239,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			DisableQuitOnLastWindowClosed: true,
 			ApplicationID:                 "com.senboost.app",
 		},
-		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: uniqueID,
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				rt.showWindow()
-			},
-		},
+		SingleInstance: singleInstance,
 	})
 	rt.app = theApp
 
@@ -199,7 +279,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		if rt.forceQuit.Load() {
 			return
 		}
-		if rt.settings.GetCloseToTray() && rt.trayAvailable {
+		if rt.settings.GetCloseToTray() && rt.trayAvailable.Load() {
 			event.Cancel()
 			rt.window.Hide()
 			return
@@ -216,7 +296,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		})
 		if rt.tray == nil {
 			// The desktop advertised a tray but Wails could not create it.
-			rt.trayAvailable = false
+			rt.trayAvailable.Store(false)
 			deps.TrayAvailable = false
 			if opts.hidden {
 				rt.window.Show()
@@ -227,12 +307,22 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	rt.ctx = ctx
+	rt.cancel = cancel
 	if !opts.setup {
 		client.Start(ctx)
 	}
 	theApp.OnShutdown(func() {
 		rt.forceQuit.Store(true)
 		cancel()
+		// On update/reinstall the freshly installed helper must stay up (and
+		// already has the right binaries); only a real quit stops it.
+		if !rt.restarting.Load() {
+			client.SetSpawnEnabled(false)
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			client.ShutdownIfConnected(shutdownCtx)
+			shutdownCancel()
+		}
 		client.Close()
 		if rt.tray != nil {
 			rt.tray.Destroy()
@@ -279,6 +369,49 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	return theApp.Run()
 }
 
+// enterApp hands the standalone setup window over to the main app without
+// reopening it: connect the installed helper, bring up the tray and release
+// the setup window geometry.
+func (r *runtime) enterApp() error {
+	r.enterMu.Lock()
+	defer r.enterMu.Unlock()
+	if !r.setupMode.Load() {
+		return nil
+	}
+	if r.ctx == nil || r.client == nil {
+		return errors.New("соединение со службой недоступно")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	err := r.client.Ensure(ctx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("служба SenBoost не отвечает: %w", err)
+	}
+	r.client.Start(r.ctx)
+
+	if r.trayCapable && r.tray == nil && r.app != nil {
+		r.tray = tray.New(r.app, tray.Callbacks{
+			ToggleWindow: r.toggleWindow,
+			ToggleEngine: r.toggleEngine,
+			Quit:         r.quit,
+		})
+		if r.tray != nil {
+			r.trayAvailable.Store(true)
+			log.Printf("senboost: tray created after setup")
+		}
+	}
+
+	r.setupMode.Store(false)
+	if r.window != nil {
+		r.window.SetTitle("SenBoost")
+		r.window.SetResizable(true)
+		r.window.SetMinSize(360, 470)
+	}
+	log.Printf("senboost: setup window switched to the main app")
+	return nil
+}
+
 func (r *runtime) showWindow() {
 	if r.window == nil {
 		return
@@ -287,6 +420,49 @@ func (r *runtime) showWindow() {
 	r.window.Restore()
 	activateApplication()
 	r.window.Focus()
+	// On Windows SetForegroundWindow from a background process is ignored;
+	// force the running window to the front so launching setup while the app
+	// is open actually raises it.
+	forceWindowForeground(r.window)
+}
+
+// handleSecondInstance focuses the running window. When the second process is
+// the installer and the first window is already the app, it switches that
+// window into setup/maintenance mode instead of opening a competing window.
+func (r *runtime) handleSecondInstance(data application.SecondInstanceData) {
+	r.showWindow()
+	if r.setupMode.Load() || r.app == nil {
+		return
+	}
+	setupRequest := data.AdditionalData["mode"] == "setup"
+	if !setupRequest {
+		for i, arg := range data.Args {
+			if i == 0 {
+				continue
+			}
+			if arg == "--setup" || arg == "-setup" {
+				setupRequest = true
+				break
+			}
+		}
+	}
+	if setupRequest {
+		payloadDir := data.AdditionalData["payloadDir"]
+		if payloadDir == "" && len(data.Args) > 0 {
+			if exe, err := filepath.Abs(data.Args[0]); err == nil {
+				payloadDir = filepath.Dir(exe)
+			}
+		}
+		if payloadDir != "" && r.setupService != nil {
+			if err := r.setupService.SetPayloadDir(payloadDir); err != nil {
+				log.Printf("senboost: setup payload %q rejected: %v", payloadDir, err)
+			} else {
+				log.Printf("senboost: setup payload ready at %s", payloadDir)
+			}
+		}
+		log.Printf("senboost: switching the running app to setup mode")
+		r.app.Event.Emit(contract.EventOpenSetup)
+	}
 }
 
 func (r *runtime) toggleWindow() {

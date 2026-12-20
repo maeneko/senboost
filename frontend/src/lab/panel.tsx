@@ -4,6 +4,7 @@ import type {
   LabCommandBody,
   LabEngineCommand,
   LabPage,
+  LabSetupMode,
   LabSize,
   LabSnapshot,
   LabSnapshotMessage,
@@ -28,18 +29,33 @@ const PAGE_SRC: Record<LabPage, string> = {
   setup: '/setup.html?lab=1',
 }
 
+const SETUP_SRC: Record<LabSetupMode, string> = {
+  setup: '/setup.html?lab=1',
+  home: '/setup.html?lab=1&mode=home',
+}
+
 function now(): string {
   return new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
 export default function LabPanel() {
   const frameRef = useRef<HTMLIFrameElement | null>(null)
+  const pageRef = useRef<LabPage>('index')
   const [page, setPage] = useState<LabPage>('index')
+  const [setupMode, setSetupMode] = useState<LabSetupMode>('setup')
   const [theme, setTheme] = useState<LabTheme>('light')
   const [size, setSize] = useState<LabSize>('520x520')
   const [snapshot, setSnapshot] = useState<LabSnapshot | null>(null)
   const [ready, setReady] = useState(false)
   const [action, setAction] = useState('панель готова')
+  /* The iframe source is changed only by the panel itself. When setup hands
+     over to the app in place, the frame swaps its own screen without a
+     reload, so a snapshot reporting `index` must not touch these. */
+  const frameSeq = useRef(0)
+  const [frame, setFrame] = useState<{ key: number; src: string }>(() => ({
+    key: frameSeq.current,
+    src: PAGE_SRC.index,
+  }))
 
   const send = useCallback((body: LabCommandBody) => {
     const target = frameRef.current?.contentWindow
@@ -61,8 +77,15 @@ export default function LabPanel() {
       if (!frameRef.current || event.source !== frameRef.current.contentWindow) return
       const data = event.data as Partial<LabSnapshotMessage> | null
       if (!data || data.channel !== LAB_CHANNEL || data.type !== 'lab:snapshot' || !data.snapshot) return
+      const nextPage = data.snapshot.page
+      if (pageRef.current === 'setup' && nextPage === 'index') {
+        setSize('520x520')
+        setAction(`setup вернул в приложение · ${now()}`)
+      }
+      pageRef.current = nextPage
+      if (nextPage === 'setup' && data.snapshot.setupMode) setSetupMode(data.snapshot.setupMode)
       setSnapshot(data.snapshot)
-      setPage(data.snapshot.page)
+      setPage(nextPage)
       setReady(true)
     }
     window.addEventListener('message', onMessage)
@@ -95,13 +118,37 @@ export default function LabPanel() {
   const strategyID = status?.strategyId ?? STRATEGIES[0]?.id ?? ''
   const connected = snapshot?.link.connected ?? true
   const setupFail = snapshot?.setupFail ?? false
+  const uninstallFail = snapshot?.uninstallFail ?? false
+  const installed = snapshot?.installed ?? true
+  const senawgRunning = snapshot?.senawgRunning ?? false
   const dimensions = SIZE[size]
+  const source = page === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[page]
+
+  const loadFrame = useCallback((src: string) => {
+    frameSeq.current += 1
+    setFrame({ key: frameSeq.current, src })
+  }, [])
 
   const showPage = (next: LabPage) => {
     setReady(false)
     setSnapshot(null)
+    pageRef.current = next
     setPage(next)
+    /* Every window is 520×520 now, the standalone setup window included. */
+    setSize('520x520')
+    loadFrame(next === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[next])
     setAction(next === 'setup' ? 'открыт setup-экран' : 'возврат в приложение')
+  }
+
+  const chooseSetupMode = (next: LabSetupMode) => {
+    setReady(false)
+    setSnapshot(null)
+    setSetupMode(next)
+    /* The standalone installer and the setup page in the app are the same
+       520×520 window. */
+    setSize('520x520')
+    loadFrame(SETUP_SRC[next])
+    setAction(next === 'home' ? 'setup из настроек' : 'setup отдельным окном')
   }
 
   return (
@@ -177,6 +224,18 @@ export default function LabPanel() {
             <button
               type="button"
               className="lab-button"
+              disabled={!ready || page !== 'index'}
+              title="Запуск установщика при уже открытом приложении: окно остаётся одно"
+              onClick={() => {
+                setSetupMode('home')
+                run('установщик запущен из приложения', { type: 'lab:open-setup' })
+              }}
+            >
+              Запустить установщик
+            </button>
+            <button
+              type="button"
+              className="lab-button"
               disabled={!ready}
               onClick={() => run('engine: log', { type: 'lab:add-log' })}
             >
@@ -184,21 +243,85 @@ export default function LabPanel() {
             </button>
           </div>
           {page === 'setup' ? (
-            <label className="lab-check">
-              <input
-                type="checkbox"
-                checked={setupFail}
+            <div className="seg" role="group" aria-label="Режим запуска setup">
+              <button
+                type="button"
+                data-active={setupMode === 'setup'}
                 disabled={!ready}
-                onChange={(event) =>
-                  run(`setup error: ${event.target.checked}`, {
-                    type: 'lab:set-setup-fail',
-                    enabled: event.target.checked,
-                  })
-                }
-              />
-              Установка завершится ошибкой
-            </label>
+                onClick={() => chooseSetupMode('setup')}
+              >
+                Окно установки
+              </button>
+              <button
+                type="button"
+                data-active={setupMode === 'home'}
+                disabled={!ready}
+                onClick={() => chooseSetupMode('home')}
+              >
+                Из настроек
+              </button>
+            </div>
           ) : null}
+        </section>
+
+        <section className="lab-group">
+          <h2>Симуляция</h2>
+          <label className="lab-check">
+            <input
+              type="checkbox"
+              checked={senawgRunning}
+              disabled={!ready}
+              onChange={(event) =>
+                run(event.target.checked ? 'SenAWG запущен' : 'SenAWG закрыт', {
+                  type: 'lab:set-senawg',
+                  enabled: event.target.checked,
+                })
+              }
+            />
+            Запущен SenAWG
+          </label>
+          <label className="lab-check">
+            <input
+              type="checkbox"
+              checked={installed}
+              disabled={!ready}
+              onChange={(event) =>
+                run(event.target.checked ? 'SenBoost отмечен установленным' : 'SenBoost отмечен неустановленным', {
+                  type: 'lab:set-installed',
+                  installed: event.target.checked,
+                })
+              }
+            />
+            SenBoost установлен
+          </label>
+          <label className="lab-check">
+            <input
+              type="checkbox"
+              checked={setupFail}
+              disabled={!ready}
+              onChange={(event) =>
+                run(`setup error: ${event.target.checked}`, {
+                  type: 'lab:set-setup-fail',
+                  enabled: event.target.checked,
+                })
+              }
+            />
+            Установка завершится ошибкой
+          </label>
+          <label className="lab-check">
+            <input
+              type="checkbox"
+              checked={uninstallFail}
+              disabled={!ready}
+              onChange={(event) =>
+                run(`uninstall error: ${event.target.checked}`, {
+                  type: 'lab:set-uninstall-fail',
+                  enabled: event.target.checked,
+                })
+              }
+            />
+            Удаление завершится ошибкой
+          </label>
         </section>
 
         <section className="lab-group">
@@ -229,6 +352,14 @@ export default function LabPanel() {
               <dd>{page}</dd>
             </div>
             <div>
+              <dt>установлено</dt>
+              <dd>{installed ? 'да' : 'нет'}</dd>
+            </div>
+            <div>
+              <dt>SenAWG</dt>
+              <dd>{senawgRunning ? 'запущен' : 'нет'}</dd>
+            </div>
+            <div>
               <dt>движок</dt>
               <dd className="lab-state" data-state={engineState}>
                 {engineState}
@@ -252,17 +383,17 @@ export default function LabPanel() {
       <main className="lab-preview">
         <div className="lab-stage" style={{ width: dimensions.width, height: dimensions.height }}>
           <iframe
-            key={page}
+            key={frame.key}
             ref={frameRef}
             title="SenBoost preview"
-            src={PAGE_SRC[page]}
+            src={frame.src}
             width={dimensions.width}
             height={dimensions.height}
             onLoad={onFrameLoad}
           />
         </div>
         <p className="lab-caption">
-          {PAGE_SRC[page]} · {dimensions.width}×{dimensions.height}
+          {source} · {dimensions.width}×{dimensions.height}
         </p>
       </main>
     </div>

@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { CheckIcon, ZapIcon } from '../components/icons'
-import { strategyCount } from '../lib/engine-text'
 import type { StrategyInfo } from '../types'
 
 interface StrategiesScreenProps {
@@ -11,10 +10,9 @@ interface StrategiesScreenProps {
 }
 
 /**
- * Strategy picker: one rounded card holding every Flowseal strategy as a large
- * row — icon, name, profile count, check on the chosen one. The card scrolls on
- * its own, so the caption above and the restart hint below stay in place; the
- * count in the caption is what tells the list is longer than the card.
+ * Strategy picker: one rounded card holding every strategy as a large row —
+ * icon, name, check on the chosen one. The card scrolls on its own, so the
+ * restart hint below stays in place.
  */
 export default function StrategiesScreen({
   strategies,
@@ -31,11 +29,6 @@ export default function StrategiesScreen({
 
   return (
     <main className="screen">
-      <p className="list-caption">
-        <span>набор</span>
-        <strong>Flowseal · {strategyCount(strategies.length)}</strong>
-      </p>
-
       <section className="card card-list" aria-label="Стратегии">
         {strategies.length === 0 ? (
           <p className="empty list-empty">Стратегии не загрузились. Перезапустите приложение.</p>

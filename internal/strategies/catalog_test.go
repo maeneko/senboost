@@ -100,18 +100,18 @@ func TestExpandALTGolden(t *testing.T) {
 		"--wf-udp-out=443,19294-19344,50000-50100,12",
 		"--wf-tcp-empty=1",
 		"--ipcache-hostname=1",
-		`--lua-init=@"` + lua + `wssize-compensate.lua"`,
-		`--lua-init=@"` + lua + `wssize-retry.lua"`,
-		`--lua-init=@"` + lua + `blobs.lua"`,
-		`--lua-init=@"` + lua + `zapret-lib.lua"`,
-		`--lua-init=@"` + lua + `zapret-antidpi.lua"`,
+		`--lua-init=@` + lua + `wssize-compensate.lua`,
+		`--lua-init=@` + lua + `wssize-retry.lua`,
+		`--lua-init=@` + lua + `blobs.lua`,
+		`--lua-init=@` + lua + `zapret-lib.lua`,
+		`--lua-init=@` + lua + `zapret-antidpi.lua`,
 		"--template=i",
-		`--ipset-exclude="` + lists + `ipset-exclude.txt"`,
-		`--ipset-exclude="` + lists + `ipset-exclude-user.txt"`,
+		`--ipset-exclude=` + lists + `ipset-exclude.txt`,
+		`--ipset-exclude=` + lists + `ipset-exclude-user.txt`,
 		"--new",
 		"--template=h",
-		`--hostlist-exclude="` + lists + `list-exclude.txt"`,
-		`--hostlist-exclude="` + lists + `list-exclude-user.txt"`,
+		`--hostlist-exclude=` + lists + `list-exclude.txt`,
+		`--hostlist-exclude=` + lists + `list-exclude-user.txt`,
 		"--import=i",
 		"--new",
 		"--name=GooglevideoWS",
@@ -129,7 +129,7 @@ func TestExpandALTGolden(t *testing.T) {
 		if arg == "--name=GooglevideoWS" && wsAt == -1 {
 			wsAt = i
 		}
-		if strings.HasPrefix(arg, `--name="`) && firstNameAt == -1 {
+		if arg == "--name=Domain Quic" && firstNameAt == -1 {
 			firstNameAt = i
 		}
 	}
@@ -138,7 +138,7 @@ func TestExpandALTGolden(t *testing.T) {
 	}
 
 	// The profile ends with --new immediately before the first named profile.
-	if args[firstNameAt-1] != "--new" || args[firstNameAt] != `--name="Domain Quic"` {
+	if args[firstNameAt-1] != "--new" || args[firstNameAt] != `--name=Domain Quic` {
 		t.Fatalf("unexpected profile boundary: %v", args[firstNameAt-1:firstNameAt+1])
 	}
 }
@@ -194,7 +194,7 @@ func TestExpandWithoutYoutubeWS(t *testing.T) {
 				t.Fatalf("%s: unresolved placeholder %q", id, arg)
 			}
 		}
-		if !contains(args, `--name="Domain Quic"`) {
+		if !contains(args, `--name=Domain Quic`) {
 			t.Fatalf("%s: lost the first named profile: %v", id, args)
 		}
 	}

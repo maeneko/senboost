@@ -19,6 +19,8 @@ type Dispatch struct {
 	Config  *config.Store
 	Lists   *lists.Store
 	Version string
+	// Shutdown stops the helper process after the shutdown response is sent.
+	Shutdown func()
 
 	mu      sync.Mutex
 	subs    map[int]chan contract.Push
@@ -157,6 +159,9 @@ func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Re
 		return contract.Response{Seq: req.Seq, OK: true, Lists: all}
 
 	case contract.CmdWatch:
+		return contract.Response{Seq: req.Seq, OK: true, Status: d.status()}
+
+	case contract.CmdShutdown:
 		return contract.Response{Seq: req.Seq, OK: true, Status: d.status()}
 
 	default:

@@ -36,10 +36,20 @@ func (s *AppService) SetLaunchAtLogin(enabled bool) error {
 }
 
 // TrayAvailable reports whether the tray exists on this desktop.
-func (s *AppService) TrayAvailable() bool { return s.deps.TrayAvailable }
+func (s *AppService) TrayAvailable() (available bool) {
+	if s.deps.TrayAvailableLive != nil {
+		return s.deps.TrayAvailableLive()
+	}
+	return s.deps.TrayAvailable
+}
 
 // SetupMode reports whether the app runs as the standalone installer.
-func (s *AppService) SetupMode() bool { return s.deps.SetupMode }
+func (s *AppService) SetupMode() (setup bool) {
+	if s.deps.SetupModeLive != nil {
+		return s.deps.SetupModeLive()
+	}
+	return s.deps.SetupMode
+}
 
 // Quit exits the application (used by the UI if needed).
 func (s *AppService) Quit() {

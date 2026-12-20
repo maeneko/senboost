@@ -1,0 +1,55 @@
+/* ── Version status card (components/version-card.tsx) ── */
+
+.version-card {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  padding: 14px var(--space-4);
+  border-radius: var(--radius-inner);
+  background: var(--surface-container);
+}
+
+.version-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.version-mark .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.version-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.version-title {
+  margin: 0;
+  color: var(--on-surface);
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.version-hint {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+@media (max-width: 420px) {
+  .version-card {
+    padding: 12px var(--space-3);
+  }
+}
