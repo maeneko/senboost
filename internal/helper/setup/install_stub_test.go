@@ -48,9 +48,6 @@ func TestInstallIsIdempotentAndRemovable(t *testing.T) {
 	if manifest.Version != "test" || manifest.Target != target {
 		t.Fatalf("manifest = %+v", manifest)
 	}
-	if !manifest.PayloadHandoff {
-		t.Fatal("manifest missing payloadHandoff marker")
-	}
 	if manifest.AppPath == "" {
 		t.Fatal("manifest missing appPath")
 	}

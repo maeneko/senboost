@@ -37,31 +37,6 @@ type SetupService struct {
 // NewSetupService creates the setup service.
 func NewSetupService(deps Deps) *SetupService { return &SetupService{deps: deps} }
 
-// InstalledRelease reports the installed helper version, whether an older
-// installation is present (for example when this setup window runs next to a
-// previously installed app), and whether that install understands the setup
-// payload handoff. The version may be empty for very old installs, and old
-// 1.0.0 builds have no payloadHandoff marker in install.json, so a same-version
-// installer still treats them as legacy and takes them over.
-func InstalledRelease() (version string, installed, payloadHandoff bool) {
-	target := installedTarget()
-	if target == "" {
-		return "", false, false
-	}
-	data, err := os.ReadFile(filepath.Join(target, "install.json"))
-	if err != nil {
-		return "", true, false
-	}
-	var manifest struct {
-		Version        string `json:"version"`
-		PayloadHandoff bool   `json:"payloadHandoff"`
-	}
-	if json.Unmarshal(data, &manifest) != nil {
-		return "", true, false
-	}
-	return strings.TrimSpace(manifest.Version), true, manifest.PayloadHandoff
-}
-
 // SetPayloadDir points maintenance installs at the folder unpacked by the
 // standalone installer that launched while this app was already running.
 func (s *SetupService) SetPayloadDir(dir string) error {
@@ -267,19 +242,6 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 		args = append(args, "--assets", assets)
 	}
 
-	// In legacy takeover mode a newer standalone setup runs next to an older
-	// installed app. Close that old process before replacing files and
-	// starting the new helper; the old app does not understand the new
-	// payload handoff and would otherwise keep its client respawning helper
-	// or UAC-prompting mid-install.
-	if s.deps.CloseRunningApp != nil {
-		if err := s.deps.CloseRunningApp(); err != nil {
-			err = fmt.Errorf("закрытие запущенного SenBoost: %w", err)
-			s.deps.Bus.EmitSetup(contract.SetupProgress{Step: "error", Percent: 0, Done: true, Error: err.Error()})
-			return contract.SetupProgress{Step: "error", Percent: 0, Done: true, Error: err.Error()}, err
-		}
-	}
-
 	// The setup helper stops winws, WinDivert and other senboost-helper
 	// processes while it replaces files. Disconnect and stop this window's
 	// helper first, and keep the reconnect loop from spawning the old helper
@@ -462,21 +424,6 @@ func (s *SetupService) EnterApp() error {
 		standalone = s.deps.SetupModeLive()
 	}
 	appPath := filepath.Join(target, "bin", appBinaryName())
-	if s.deps.LegacySetup && standalone {
-		// This setup window runs next to an older installation and therefore
-		// does not hold the app's single-instance lock. Hand over to the
-		// freshly installed binary (which takes the lock) and exit.
-		if s.deps.Restart == nil {
-			return errors.New("перезапуск приложения недоступен")
-		}
-		if !isRegularFile(appPath) {
-			return errors.New("SenBoost не найден в папке установки")
-		}
-		if err := s.deps.Restart(os.Getpid(), appPath); err != nil {
-			return fmt.Errorf("не удалось запустить SenBoost: %w", err)
-		}
-		return nil
-	}
 	if s.deps.EnterApp == nil {
 		return errors.New("переход в приложение недоступен")
 	}
@@ -516,12 +463,6 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 	}
 	if helperPath == "" {
 		return fail(errors.New("senboost-helper не найден рядом с приложением"))
-	}
-
-	if s.deps.CloseRunningApp != nil {
-		if err := s.deps.CloseRunningApp(); err != nil {
-			return fail(fmt.Errorf("закрытие запущенного SenBoost: %w", err))
-		}
 	}
 
 	if s.deps.Autostart.Disable != nil {
@@ -597,21 +538,6 @@ func appBinaryName() string {
 
 func installedHelperPath(target string) string {
 	return filepath.Join(target, "bin", helperBinaryName())
-}
-
-// InstalledAppPath returns the installed GUI binary when a marker exists at
-// the platform target; the standalone legacy setup uses it to find and stop
-// the old app process before replacing its files.
-func InstalledAppPath() string {
-	target := installedTarget()
-	if target == "" {
-		return ""
-	}
-	path := filepath.Join(target, "bin", appBinaryName())
-	if !isRegularFile(path) {
-		return ""
-	}
-	return path
 }
 
 // LaunchApp starts the installed GUI as the invoking user and returns as soon

@@ -47,10 +47,6 @@ type Manifest struct {
 	ServicePath string    `json:"servicePath,omitempty"`
 	ServiceLive bool      `json:"serviceLive"`
 	Shortcuts   bool      `json:"shortcuts,omitempty"`
-	// PayloadHandoff marks an install whose app understands the setup payload
-	// directory passed through the single-instance handoff. Older 1.0.0 builds
-	// lack it, so a same-version installer has to take them over as legacy.
-	PayloadHandoff bool `json:"payloadHandoff,omitempty"`
 }
 
 // DefaultTarget returns the machine-wide install directory. Tests and
@@ -191,16 +187,15 @@ func Install(opts Options) (Manifest, error) {
 	}
 
 	manifest := Manifest{
-		Version:        opts.Version,
-		InstalledAt:    time.Now().UTC(),
-		Platform:       runtime.GOOS,
-		Target:         target,
-		AppPath:        appPath,
-		HelperPath:     helperPath,
-		ServicePath:    servicePath,
-		ServiceLive:    live,
-		Shortcuts:      shortcuts,
-		PayloadHandoff: true,
+		Version:     opts.Version,
+		InstalledAt: time.Now().UTC(),
+		Platform:    runtime.GOOS,
+		Target:      target,
+		AppPath:     appPath,
+		HelperPath:  helperPath,
+		ServicePath: servicePath,
+		ServiceLive: live,
+		Shortcuts:   shortcuts,
 	}
 
 	rep.Step("manifest", 92, "запись install.json")

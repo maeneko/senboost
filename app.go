@@ -76,18 +76,6 @@ type runtime struct {
 
 // run builds and runs the Wails application. It blocks until the app exits.
 func run(assets application.AssetOptions, opts runOptions) error {
-	// Builds up to 1.0.0 hand a setup launch to their already running window
-	// and then keep installing their own old files. When the installed copy is
-	// a different (older) release, this setup process must stay standalone:
-	// it opens its own setup window, closes the old app before replacing its
-	// files, and launches the freshly installed app after a successful update.
-	legacySetup := false
-	if opts.setup {
-		if installedVersion, installed, payloadHandoff := services.InstalledRelease(); installed && (installedVersion != Version || !payloadHandoff) {
-			legacySetup = true
-			log.Printf("senboost: legacy installation %q (payload handoff %v) detected, running standalone takeover", installedVersion, payloadHandoff)
-		}
-	}
 
 	if err := appdir.EnsureStateDir(); err != nil {
 		log.Printf("senboost: cannot create state dir: %v", err)
@@ -154,12 +142,10 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		Autostart:         autostart,
 		Version:           Version,
 		SetupMode:         opts.setup,
-		LegacySetup:       legacySetup,
 		TrayAvailable:     trayAvailable,
 		SetupModeLive:     func() bool { return rt.setupMode.Load() },
 		TrayAvailableLive: func() bool { return rt.trayAvailable.Load() },
 		EnterApp:          func() error { return rt.enterApp() },
-		CloseRunningApp:   func() error { return closeRunningInstance() },
 		Quit:              func() { rt.quit() },
 		Restart: func(pid int, appPath string) error {
 			if err := services.LaunchAfterExit(pid, appPath); err != nil {
@@ -207,16 +193,13 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	setupService := services.NewSetupService(deps)
 	rt.setupService = setupService
 
-	var singleInstance *application.SingleInstanceOptions
-	if !legacySetup {
-		singleInstance = &application.SingleInstanceOptions{
-			UniqueID:       uniqueIDHome,
-			AdditionalData: singleData,
-			ExitCode:       singleExitCode,
-			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				rt.handleSecondInstance(data)
-			},
-		}
+	singleInstance := &application.SingleInstanceOptions{
+		UniqueID:       uniqueIDHome,
+		AdditionalData: singleData,
+		ExitCode:       singleExitCode,
+		OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+			rt.handleSecondInstance(data)
+		},
 	}
 
 	theApp = application.New(application.Options{

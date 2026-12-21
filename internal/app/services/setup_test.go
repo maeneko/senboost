@@ -1,10 +1,8 @@
 package services
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/maeneko/senboost/internal/app/events"
@@ -314,104 +312,5 @@ func TestCleanupPayloadTempOnlyTouchesSystemTemp(t *testing.T) {
 	}
 	if isUnderTempDir("") {
 		t.Fatal("isUnderTempDir(\"\") = true, want false")
-	}
-}
-
-func TestEnterAppLegacySetupLaunchesInstalledApp(t *testing.T) {
-	chosen := filepath.Join(t.TempDir(), "SenBoost")
-	bin := filepath.Join(chosen, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(chosen, "install.json"), []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	appPath := filepath.Join(bin, appBinaryName())
-	if err := os.WriteFile(appPath, []byte("new-app"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	enterCalls := 0
-	restartedPid := 0
-	restartedPath := ""
-	service := NewSetupService(Deps{
-		SetupMode:   true,
-		LegacySetup: true,
-		EnterApp: func() error {
-			enterCalls++
-			return nil
-		},
-		Restart: func(pid int, path string) error {
-			restartedPid = pid
-			restartedPath = path
-			return nil
-		},
-	})
-	service.mu.Lock()
-	service.lastTarget = chosen
-	service.mu.Unlock()
-
-	if err := service.EnterApp(); err != nil {
-		t.Fatalf("EnterApp() error: %v", err)
-	}
-	if enterCalls != 0 {
-		t.Fatalf("EnterApp callback calls = %d, want 0 for legacy takeover", enterCalls)
-	}
-	if restartedPid != os.Getpid() || restartedPath != appPath {
-		t.Fatalf("Restart(%d, %q), want (%d, %q)", restartedPid, restartedPath, os.Getpid(), appPath)
-	}
-}
-
-func TestInstalledReleaseReadsPayloadHandoff(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "SenBoost")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SENBOOST_INSTALL_TARGET", target)
-	if _, installed, _ := InstalledRelease(); installed {
-		t.Fatal("InstalledRelease() reported installed without install.json")
-	}
-
-	manifest := filepath.Join(target, "install.json")
-	if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	version, installed, handoff := InstalledRelease()
-	if !installed || version != "1.0.0" || handoff {
-		t.Fatalf("old install: InstalledRelease() = %q, %v, %v; want 1.0.0, true, false", version, installed, handoff)
-	}
-
-	if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0","payloadHandoff":true}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	version, installed, handoff = InstalledRelease()
-	if !installed || version != "1.0.0" || !handoff {
-		t.Fatalf("new install: InstalledRelease() = %q, %v, %v; want 1.0.0, true, true", version, installed, handoff)
-	}
-}
-
-func TestInstallClosesRunningAppBeforeReplacingFiles(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "SenBoost")
-	t.Setenv("SENBOOST_HELPER", filepath.Join(t.TempDir(), "senboost-helper"))
-	closed := 0
-	service := NewSetupService(Deps{
-		Bus: events.New(),
-		CloseRunningApp: func() error {
-			closed++
-			return errors.New("old app is stuck")
-		},
-	})
-	final, err := service.Install(target, false)
-	if err == nil {
-		t.Fatal("Install() succeeded although CloseRunningApp failed")
-	}
-	if !strings.Contains(err.Error(), "закрытие запущенного SenBoost") {
-		t.Fatalf("Install() error = %v, want closing error", err)
-	}
-	if closed != 1 {
-		t.Fatalf("CloseRunningApp calls = %d, want 1", closed)
-	}
-	if final.Error == "" || !final.Done {
-		t.Fatalf("final progress = %+v, want done error", final)
 	}
 }
