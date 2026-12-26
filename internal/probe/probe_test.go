@@ -500,7 +500,10 @@ func TestDetailFor(t *testing.T) {
 	}{
 		{context.DeadlineExceeded, "таймаут"},
 		{errors.New("dial tcp: connect: connection refused"), "соединение отклонено"},
+		{errors.New("dial tcp: connectex: No connection could be made because the target machine actively refused it."), "соединение отклонено"},
 		{errors.New("read: connection reset by peer"), "соединение сброшено"},
+		{errors.New("wsarecv: An existing connection was forcibly closed by the remote host."), "соединение сброшено"},
+		{errors.New("wsarecv: An established connection was aborted by the software in your host machine."), "соединение сброшено"},
 		{errors.New("read: EOF"), "соединение сброшено"},
 		{errors.New("lookup www.youtube.com: no such host"), "DNS не отвечает"},
 		{errors.New("something odd"), "нет соединения"},

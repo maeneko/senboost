@@ -47,10 +47,13 @@ func detailFor(err error) string {
 		strings.Contains(msg, "no recent network activity"),
 		strings.Contains(msg, "handshake did not complete"):
 		return "таймаут"
-	case strings.Contains(msg, "connection refused"):
+	case strings.Contains(msg, "connection refused"),
+		strings.Contains(msg, "actively refused"):
 		return "соединение отклонено"
 	case strings.Contains(msg, "connection reset"),
 		strings.Contains(msg, "broken pipe"),
+		strings.Contains(msg, "forcibly closed"),
+		strings.Contains(msg, "aborted by the software"),
 		strings.Contains(msg, "eof"),
 		strings.Contains(msg, "closed"):
 		return "соединение сброшено"

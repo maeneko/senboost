@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -635,7 +636,7 @@ func TestLinuxDownloadUsesRunAsset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat run file: %v", err)
 	}
-	if info.Mode().Perm()&0o111 == 0 {
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Errorf("run file is not executable: %v", info.Mode())
 	}
 	if got := env.launches.list(); len(got) != 1 || got[0] != path {
