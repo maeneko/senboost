@@ -54,6 +54,28 @@ function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+/* Lab only: a one-shot key the mock updater (src/lab/mock/services.ts) leaves
+   just before it sends the window here for an update that was already
+   «downloaded» — the real SenBoost-Setup window starts installing by itself,
+   so the lab's maintenance panel is told to do the same. */
+const LAB_AUTO_UPDATE_KEY = 'senboost-lab-auto-update'
+
+/**
+ * Reads and clears the lab's automatic update start. Always false outside
+ * ?lab=1, so the real app never takes this path and its setup screen behaves
+ * exactly as before.
+ */
+function consumeLabAutoUpdate(): boolean {
+  if (new URLSearchParams(window.location.search).get('lab') !== '1') return false
+  try {
+    if (window.sessionStorage.getItem(LAB_AUTO_UPDATE_KEY) !== '1') return false
+    window.sessionStorage.removeItem(LAB_AUTO_UPDATE_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Keeps a leaving or folding block out of the tab order. React 18's typings do
  * not know `inert` yet, so the attribute is toggled on the node itself.
@@ -572,6 +594,20 @@ export default function SetupScreen({ onEnterApp, onBackToApp }: SetupScreenProp
      Mode reports (or the folder picked on the path step). */
   const installTarget = installInfo?.target || mode?.target || ''
   const busyLabel = INSTALL_BUSY[installKind]
+
+  /* Lab only: when the mock updater hands the window over for an update, this
+     screen runs the same update install the «Обновить» button would start —
+     the real progress deck, steps, bar and «Открываем SenBoost…» — without
+     waiting for a click. The flag is read once, as soon as the screen knows
+     whether this is a maintenance install; outside ?lab=1 it is never set, so
+     the maintenance panel behaves exactly as before. */
+  const labAutoChecked = useRef(false)
+  useEffect(() => {
+    if (labAutoChecked.current || !ready || view.phase !== 'welcome') return
+    labAutoChecked.current = true
+    const auto = consumeLabAutoUpdate()
+    if (auto && maintenance) void install(installTarget, 'update')
+  }, [ready, view.phase, maintenance, install, installTarget])
 
   /* Once the install succeeds there is nothing left to do on this screen:
      the backend connects the helper and the tray and releases the setup mode,

@@ -21,7 +21,7 @@ import (
 
 func TestClientLifecycleOverUnixSocket(t *testing.T) {
 	t.Setenv("SENBOOST_NO_SPAWN", "1")
-	// The fake engine still refuses Up while a real SenAWG is open; keep this
+	// The fake engine still refuses Up while a SenAWG tunnel is active; keep this
 	// lifecycle test independent of what runs on the developer's machine.
 	t.Setenv("SENBOOST_SENAWG_RUNNING", "0")
 
@@ -115,6 +115,22 @@ func TestClientLifecycleOverUnixSocket(t *testing.T) {
 	}
 	if _, err := client.SetAutoStart(ctx, true); err != nil {
 		t.Fatalf("autostart: %v", err)
+	}
+	settings := contract.GameFilterSettings{Mode: contract.GameFilterTCP, TCPRange: "80,443", UDPRange: "50000-50100"}
+	status, err = client.SetGameFilter(ctx, settings)
+	if err != nil {
+		t.Fatalf("game filter set: %v", err)
+	}
+	if status.GameFilter != settings {
+		t.Fatalf("status after game filter set = %+v, want %+v", status.GameFilter, settings)
+	}
+	off := contract.DefaultGameFilterSettings()
+	status, err = client.SetGameFilter(ctx, off)
+	if err != nil {
+		t.Fatalf("game filter off: %v", err)
+	}
+	if status.GameFilter != off {
+		t.Fatalf("status after game filter off = %+v, want %+v", status.GameFilter, off)
 	}
 
 	time.Sleep(50 * time.Millisecond)

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import PowerButton from '../components/power-button'
 import ErrorNotice from '../components/error-notice'
-import { ChevronIcon, ZapIcon } from '../components/icons'
+import SoftHint from '../components/soft-hint'
+import { CheckIcon, ChevronIcon, ZapIcon } from '../components/icons'
 import { POWER_LABEL, STATE_LABEL, formatElapsed } from '../lib/engine-text'
 import type { EngineState, EngineStatus, StrategyInfo } from '../types'
 
@@ -33,6 +34,12 @@ interface HomeScreenProps {
   engineError: string
   linkDown: boolean
   senawgRunning: boolean
+  /* The strategy recommended by the finished auto probe (empty when there is
+     none): the row shows the green check circle while it is the current one. */
+  recommendedStrategyId?: string
+  /* Quiet transient line under the control card (the probe-busy refusal);
+     an empty string leaves the reserved line silently empty. */
+  hint: string
   onToggle: () => void
   onOpenStrategies: () => void
   onRetryLink: () => void
@@ -48,6 +55,8 @@ export default function HomeScreen({
   engineError,
   linkDown,
   senawgRunning,
+  recommendedStrategyId,
+  hint,
   onToggle,
   onOpenStrategies,
   onRetryLink,
@@ -55,6 +64,11 @@ export default function HomeScreen({
   const transitional = state === 'starting' || state === 'stopping'
   const currentID = status?.strategyId || strategy
   const currentName = strategies.find((item) => item.id === currentID)?.name ?? currentID
+  /* Recommended by the finished probe: only the best id of a done run, and
+     only while that id is the strategy on screen — any other choice goes back
+     to the lightning. */
+  const recommended =
+    Boolean(recommendedStrategyId) && recommendedStrategyId === currentID && Boolean(currentID)
   const startedAt = status?.startedAt
   const now = useElapsedNow(startedAt)
 
@@ -132,10 +146,17 @@ export default function HomeScreen({
             type="button"
             className="strategy-row strategy-current"
             onClick={onOpenStrategies}
-            aria-label={`Стратегия: ${currentName || 'не выбрана'}`}
+            aria-label={
+              recommended
+                ? `Стратегия: ${currentName || 'не выбрана'}, рекомендована`
+                : `Стратегия: ${currentName || 'не выбрана'}`
+            }
           >
-            <span className="strategy-icon" aria-hidden="true">
-              <ZapIcon />
+            <span
+              className={recommended ? 'strategy-icon strategy-icon-passed' : 'strategy-icon'}
+              aria-hidden="true"
+            >
+              {recommended ? <CheckIcon /> : <ZapIcon />}
             </span>
             <span className="strategy-name">{currentName || 'Не выбрана'}</span>
             <span className="strategy-chevron" aria-hidden="true">
@@ -144,6 +165,11 @@ export default function HomeScreen({
           </button>
         </div>
       </section>
+
+      {/* Quiet transient line in the free space under the control card: it
+          never moves the cards, sits one line high at 520 and 360, and stays
+          in the DOM (empty) so the polite live region is persistent. */}
+      <SoftHint text={hint} className="soft-hint-home" />
     </main>
   )
 }

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/maeneko/senboost/internal/contract"
 	"github.com/maeneko/senboost/internal/strategies"
 )
 
@@ -26,22 +27,24 @@ const (
 // The wrapper stays in the foreground while nfqws2 runs and handles SIGTERM
 // by removing its firewall rules and stopping the daemon.
 type ZapretRust struct {
-	mu        sync.Mutex
-	observer  Observer
-	status    Status
-	logs      []string
-	lastLog   string
-	assetsDir string
-	cmd       *exec.Cmd
-	done      chan struct{}
-	stopping  bool
+	mu         sync.Mutex
+	observer   Observer
+	status     Status
+	logs       []string
+	lastLog    string
+	assetsDir  string
+	gameFilter contract.GameFilterSettings
+	cmd        *exec.Cmd
+	done       chan struct{}
+	stopping   bool
 }
 
 // NewZapretRust creates the Linux engine backed by zapret-rust.
 func NewZapretRust(cfg Config) *ZapretRust {
 	z := &ZapretRust{
-		assetsDir: cfg.AssetsDir,
-		observer:  cfg.Observer,
+		assetsDir:  cfg.AssetsDir,
+		observer:   cfg.Observer,
+		gameFilter: contract.DefaultGameFilterSettings(),
 		status: Status{
 			State:   StateOff,
 			Backend: zapretRustBackend,
@@ -83,7 +86,7 @@ func (z *ZapretRust) Start(ctx context.Context, strategyID string) error {
 		return z.startFailed(err)
 	}
 	args := zapretRustArgs(cacheDir, strategy.File)
-	if senAWGProcessRunning() {
+	if senAWGTunnelRunning() {
 		return z.startFailed(ErrSenAWGRunning)
 	}
 
@@ -196,6 +199,21 @@ func (z *ZapretRust) SetStrategy(strategyID string) error {
 	}
 	z.mu.Unlock()
 	return z.Start(context.Background(), strategyID)
+}
+
+// SetGameFilter stores the Game Filter settings. The Linux zapret-rust
+// backend does not expand winws2 port ranges, so it only logs and emits state.
+func (z *ZapretRust) SetGameFilter(settings contract.GameFilterSettings) error {
+	z.mu.Lock()
+	if z.status.State == StateStarting || z.status.State == StateStopping {
+		z.mu.Unlock()
+		return ErrBusy
+	}
+	z.gameFilter = settings
+	z.emitLogLocked(gameFilterLogLine(settings))
+	z.emitStateLocked()
+	z.mu.Unlock()
+	return nil
 }
 
 func (z *ZapretRust) wait(cmd *exec.Cmd, done chan struct{}) {

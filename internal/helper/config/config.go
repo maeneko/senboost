@@ -7,16 +7,79 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/maeneko/senboost/internal/contract"
 )
 
 // DefaultStrategyID is the strategy selected on a fresh install. It is a real
 // catalog id so the winws2 engine can start without a trip through the picker.
 const DefaultStrategyID = "general"
 
-// File is the on-disk engine.json shape.
+// File is the on-disk engine.json shape. GameFilter stores the full settings;
+// legacy engine.json files with a boolean gameFilter are migrated on load
+// (false -> off, true -> tcp-udp, both with the default port range).
 type File struct {
-	StrategyID string `json:"strategyId"`
-	AutoStart  bool   `json:"autoStart"`
+	StrategyID string                      `json:"strategyId"`
+	AutoStart  bool                        `json:"autoStart"`
+	GameFilter contract.GameFilterSettings `json:"gameFilter"`
+}
+
+// UnmarshalJSON migrates legacy files and normalizes GameFilter so the helper
+// never runs the engine with invalid placeholder arguments.
+func (f *File) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		StrategyID string          `json:"strategyId"`
+		AutoStart  bool            `json:"autoStart"`
+		GameFilter json.RawMessage `json:"gameFilter"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	f.StrategyID = wire.StrategyID
+	f.AutoStart = wire.AutoStart
+	f.GameFilter = decodeGameFilter(wire.GameFilter)
+	return nil
+}
+
+// decodeGameFilter accepts the legacy boolean gameFilter value or the new
+// settings object and always returns a valid normalized value.
+func decodeGameFilter(raw json.RawMessage) contract.GameFilterSettings {
+	if len(raw) == 0 {
+		return contract.DefaultGameFilterSettings()
+	}
+	var legacy bool
+	if err := json.Unmarshal(raw, &legacy); err == nil {
+		out := contract.DefaultGameFilterSettings()
+		if legacy {
+			out.Mode = contract.GameFilterTCPUDP
+		}
+		return out
+	}
+	var settings contract.GameFilterSettings
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return contract.DefaultGameFilterSettings()
+	}
+	return normalizeGameFilter(settings)
+}
+
+// normalizeGameFilter replaces missing, empty or invalid fields with their
+// defaults so a corrupt or partial object never reaches the engine.
+func normalizeGameFilter(settings contract.GameFilterSettings) contract.GameFilterSettings {
+	out := contract.DefaultGameFilterSettings()
+	if settings.Mode.Valid() {
+		out.Mode = settings.Mode
+	}
+	if tcp, err := contract.NormalizeGameFilterRange("TCP", settings.TCPRange); err == nil {
+		out.TCPRange = tcp
+	}
+	if udp, err := contract.NormalizeGameFilterRange("UDP", settings.UDPRange); err == nil {
+		out.UDPRange = udp
+	}
+	return out
+}
+
+func defaultFile() File {
+	return File{StrategyID: DefaultStrategyID, GameFilter: contract.DefaultGameFilterSettings()}
 }
 
 // Store is a concurrency-safe engine.json store with atomic writes.
@@ -29,7 +92,7 @@ type Store struct {
 // Open loads engine.json from path. A missing or corrupt file is replaced by
 // defaults; corruption is not fatal for the walking skeleton.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, file: File{StrategyID: DefaultStrategyID}}
+	s := &Store{path: path, file: defaultFile()}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -69,6 +132,21 @@ func (s *Store) SetAutoStart(enabled bool) error {
 	defer s.mu.Unlock()
 	s.file.AutoStart = enabled
 	return s.saveLocked()
+}
+
+// SetGameFilter persists the full Game Filter settings. A failed save rolls
+// the in-memory value back to the previous settings, so the store never
+// reports a value that was not written to disk.
+func (s *Store) SetGameFilter(settings contract.GameFilterSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.file.GameFilter
+	s.file.GameFilter = settings
+	if err := s.saveLocked(); err != nil {
+		s.file.GameFilter = prev
+		return err
+	}
+	return nil
 }
 
 func (s *Store) saveLocked() error {

@@ -12,6 +12,18 @@ const (
 	CodeEngineFailed     Code = "ENGINE_FAILED"
 	CodeProtocolMismatch Code = "PROTOCOL_MISMATCH"
 	CodeNoAccess         Code = "NO_ACCESS"
+
+	// Updater codes: reported in UpdateState.Code and returned by UpdateService.
+	CodeUpdateNetwork     Code = "UPDATE_NETWORK"
+	CodeUpdateAPI         Code = "UPDATE_API"
+	CodeUpdateDownload    Code = "UPDATE_DOWNLOAD"
+	CodeUpdateChecksum    Code = "UPDATE_CHECKSUM"
+	CodeUpdateNoAsset     Code = "UPDATE_NO_ASSET"
+	CodeUpdateNoChecksum  Code = "UPDATE_NO_CHECKSUM"
+	CodeUpdateUnsupported Code = "UPDATE_UNSUPPORTED"
+	CodeUpdateBusy        Code = "UPDATE_BUSY"
+	CodeUpdateUnavailable Code = "UPDATE_UNAVAILABLE"
+	CodeUpdateLaunch      Code = "UPDATE_LAUNCH"
 )
 
 // Error is a protocol error carrying a machine-readable code.

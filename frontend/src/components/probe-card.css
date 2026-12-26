@@ -1,0 +1,430 @@
+/* ── Auto strategy pick card (components/probe-card.tsx) ──
+   One compact card above the strategy list: round mark, title and hint, a
+   single pill action; the progress bar or the per-check results hang under the
+   text column, so the card grows only when a state has something to show. */
+
+.card.probe-card {
+  --probe-mark: 40px;
+  display: grid;
+  grid-template-columns: var(--probe-mark) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-3);
+  /* The card's own 16px gap is for stacks; here rows are placed by hand and
+     the details carry their own top margin. */
+  row-gap: 0;
+  /* The card keeps the shared shape and tone, only tighter than the list. */
+  padding: 10px var(--space-4);
+}
+
+/* Focus is moved here only as a fallback when there is no action button. */
+.card.probe-card:focus {
+  outline: none;
+}
+
+.probe-mark {
+  grid-column: 1;
+  grid-row: 1;
+  display: grid;
+  place-items: center;
+  width: var(--probe-mark);
+  height: var(--probe-mark);
+  border-radius: 50%;
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-fg);
+  transition:
+    background-color var(--motion-base) var(--ease-standard),
+    color var(--motion-base) var(--ease-standard);
+}
+
+.card.probe-card[data-tone='accent'] .probe-mark {
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.card.probe-card[data-tone='ok'] .probe-mark {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.card.probe-card[data-tone='warn'] .probe-mark {
+  background: var(--status-warn-bg);
+  color: var(--status-warn-fg);
+}
+
+.card.probe-card[data-tone='error'] .probe-mark {
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+}
+
+.probe-mark .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* The probe is live only while running; the sliders breathe a pixel so the
+   card reads as working even between progress events. */
+@keyframes probe-icon-bob {
+  from {
+    transform: translateY(1px);
+  }
+  to {
+    transform: translateY(-2px);
+  }
+}
+
+.card.probe-card[data-state='running'] .probe-mark .icon {
+  animation: probe-icon-bob 1.1s ease-in-out infinite alternate;
+}
+
+.probe-body {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.probe-title {
+  margin: 0;
+  color: var(--on-surface);
+  /* 14/20 medium: the same weight as the version card title, a step quieter
+     than a screen heading so the card stays compact and the long
+     «Подобрана стратегия …» line fits beside the action. */
+  font-size: var(--title-small-size);
+  line-height: var(--title-small-line);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.probe-hint {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  text-wrap: pretty;
+}
+
+.probe-actions {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  align-self: center;
+  gap: var(--space-1);
+}
+
+.probe-action {
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: var(--label-large-size);
+  line-height: var(--label-large-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.probe-action:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.probe-action-filled {
+  padding: 0 var(--space-4);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+/* «Подробный результат»: icon-only journal button next to the text action —
+   a 40px round hit area with the same quiet tint and focus ring; the label
+   lives in aria-label, title and a visually hidden span. */
+.probe-action-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  flex: none;
+  padding: 0;
+}
+
+.probe-action-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .probe-action:hover {
+    background: color-mix(in srgb, var(--primary) calc(var(--state-hover) * 100%), transparent);
+  }
+
+  .probe-action-filled:hover {
+    background: color-mix(in srgb, var(--on-primary) calc(var(--state-hover) * 100%), var(--primary));
+  }
+}
+
+.probe-action:active {
+  background: color-mix(in srgb, var(--primary) calc(var(--state-pressed) * 100%), transparent);
+}
+
+.probe-action-filled:active {
+  background: color-mix(in srgb, var(--on-primary) calc(var(--state-pressed) * 100%), var(--primary));
+}
+
+/* Second row: spans the card's inner width so six check results and the
+   progress track get the full measure, not just the text column. */
+.probe-details {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+/* Running: two stacked bars — the probe as a whole and the strategy being
+   checked right now. Each bar owns a label row with its counter, so the two
+   «N из M» numbers can never be read as one. */
+.probe-bars {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.probe-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.probe-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.probe-bar-label {
+  min-width: 0;
+  color: var(--on-surface-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.probe-bar-count {
+  flex: none;
+  color: var(--on-surface);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* MD3 linear progress, the same shape as on the version card: pill track,
+   rounded primary indicator, 6px stop dot at the right end. */
+.probe-progress {
+  position: relative;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--surface-container-highest);
+}
+
+.probe-progress::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--primary);
+}
+
+.probe-progress-fill {
+  display: block;
+  height: 100%;
+  max-width: calc(100% - 12px);
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width var(--duration-short4) var(--ease-standard);
+}
+
+/* Per-check results of the best strategy: two columns of 16px lines, so six
+   checks take three quiet rows (six on a narrow window, one column) and the
+   card stays short above the list. */
+.probe-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-3);
+  row-gap: 0;
+  align-items: center;
+}
+
+.probe-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 16px;
+  color: var(--on-surface);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.probe-check-mark {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.probe-check-mark .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.probe-check[data-state='ok'] .probe-check-mark {
+  color: var(--status-ok-fg);
+}
+
+.probe-check[data-state='fail'] .probe-check-mark {
+  color: var(--danger-text);
+}
+
+/* A skipped check has no verdict: a quiet dash instead of a cross. */
+.probe-check[data-state='skipped'] .probe-check-mark::before {
+  content: '';
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--on-surface-muted);
+}
+
+.probe-check[data-state='skipped'] .probe-check-label {
+  color: var(--on-surface-muted);
+}
+
+.probe-check-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.probe-check-side {
+  flex: none;
+  color: var(--on-surface-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .probe-mark,
+  .probe-progress-fill,
+  .probe-action {
+    transition: none;
+  }
+
+  .card.probe-card[data-state='running'] .probe-mark .icon {
+    animation: none;
+  }
+}
+
+/* Narrow window (360): the action leaves the title row and becomes a full-width
+   pill under the details, so long labels («Подобрать стратегию») never squeeze
+   the text column. Check results go to one column with the full label in view;
+   the screen gives the list a little less minimum height so the card, the
+   scrolling list and the restart hint all stay in the 560px window. */
+@media (max-width: 420px) {
+  .card.probe-card {
+    grid-template-columns: var(--probe-mark) minmax(0, 1fr);
+    column-gap: var(--space-2);
+    padding: 8px var(--space-3);
+  }
+
+  .probe-details {
+    margin-top: 4px;
+  }
+
+  .probe-checks {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: var(--space-2);
+  }
+
+  .probe-actions {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    align-items: center;
+    justify-self: stretch;
+    gap: var(--space-2);
+    margin-top: 4px;
+  }
+
+  /* One text action fills the row; with the journal icon next to it they
+     share the row: text pill grows, icon keeps a 44px round touch area. */
+  .probe-action {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 var(--space-2);
+  }
+
+  .probe-action-icon {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+}
+
+/* The picker list keeps its own scroll; with the card open on a narrow window
+   its minimum drops just enough for the restart hint below to stay on screen. */
+@media (max-width: 420px) {
+  .screen-probe .card-list {
+    min-height: 140px;
+  }
+}
+
+/* After the run the card is a reading surface: done (applied or not) and a
+   stopped run give up a couple of pixels of vertical air — just enough to
+   sit lighter above the list without touching the 16px check lines or the
+   40/44px actions. Running, idle and an error without results keep their
+   spacing. */
+.card.probe-card:is([data-state='done-applied'], [data-state='done-failed'], [data-state='cancelled']) {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.card.probe-card:is([data-state='done-applied'], [data-state='done-failed'], [data-state='cancelled']) .probe-details {
+  margin-top: 4px;
+}
+
+@media (max-width: 420px) {
+  .card.probe-card:is([data-state='done-applied'], [data-state='done-failed'], [data-state='cancelled']) {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .card.probe-card:is([data-state='done-applied'], [data-state='done-failed'], [data-state='cancelled']) .probe-details {
+    margin-top: 2px;
+  }
+
+  .card.probe-card:is([data-state='done-applied'], [data-state='done-failed'], [data-state='cancelled']) .probe-actions {
+    margin-top: 2px;
+  }
+}

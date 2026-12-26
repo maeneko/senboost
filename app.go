@@ -20,12 +20,13 @@ import (
 	"github.com/maeneko/senboost/internal/app/services"
 	"github.com/maeneko/senboost/internal/app/settings"
 	"github.com/maeneko/senboost/internal/app/tray"
+	"github.com/maeneko/senboost/internal/app/updater"
 	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/contract"
 )
 
 // Version is the application version reported to the UI and installer.
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 // uniqueIDHome is shared by the installed app and the standalone installer, so
 // launching setup while the app is open hands over to the running window.
@@ -44,6 +45,8 @@ func init() {
 	application.RegisterEvent[contract.ListsChanged](contract.EventListsChanged)
 	application.RegisterEvent[contract.LinkState](contract.EventHelperLink)
 	application.RegisterEvent[contract.SetupProgress](contract.EventSetupProgress)
+	application.RegisterEvent[contract.UpdateState](contract.EventUpdateState)
+	application.RegisterEvent[contract.ProbeState](contract.EventProbeState)
 	application.RegisterEvent[application.Void](contract.EventOpenSetup)
 }
 
@@ -126,6 +129,14 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	rt.setupMode.Store(opts.setup)
 
 	var theApp *application.App
+	update := updater.New(updater.Config{
+		CurrentVersion: Version,
+		Emit: func(state contract.UpdateState) {
+			if theApp != nil {
+				theApp.Event.Emit(contract.EventUpdateState, state)
+			}
+		},
+	})
 	autostart := services.Autostart{
 		Enable: func() error {
 			return theApp.Autostart.EnableWithOptions(application.AutostartOptions{
@@ -166,6 +177,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 				rt.window.SetAlwaysOnTop(on)
 			}
 		},
+		Update: update,
 	}
 
 	instanceMode := "app"
@@ -210,6 +222,8 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			application.NewService(services.NewListsService(deps)),
 			application.NewService(services.NewAppService(deps)),
 			application.NewService(setupService),
+			application.NewService(services.NewUpdateService(deps)),
+			application.NewService(services.NewProbeService(deps)),
 		},
 		Assets: assets,
 		Mac: application.MacOptions{
@@ -346,6 +360,14 @@ func run(assets application.AssetOptions, opts runOptions) error {
 				return
 			}
 			log.Printf("senboost: imported settings from %s", migrate.Source())
+		}()
+
+		// One quiet update check per launch in normal app mode; manual checks
+		// and downloads/installs are driven from Settings. The short beat lets
+		// the window and webview come up first.
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			update.Check(context.Background())
 		}()
 	}
 

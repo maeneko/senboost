@@ -3,22 +3,29 @@ import { Events } from '@wailsio/runtime'
 import {
   AppService,
   EngineService,
+  ProbeService,
   SetupService,
+  UpdateService,
 } from '../bindings/github.com/maeneko/senboost/internal/app/services'
 import AppHeader, { type Screen } from './components/app-header'
 import LogDialog from './components/log-dialog'
+import ProbeResultsDialog from './components/probe-results-dialog'
 import RemoveScreen from './components/remove-screen'
 import UninstallDialog from './components/uninstall-dialog'
 import HomeScreen from './screens/home'
 import SettingsScreen from './screens/settings'
 import StrategiesScreen from './screens/strategies'
-import { errorText, humanError } from './lib/engine-text'
+import { errorText, humanError, isProbeBusy } from './lib/engine-text'
 import { demoEngine, demoLink } from './lib/demo'
+import { mergeProbeSnapshot } from './lib/probe-snapshot'
 
 /* Shown when the service sends a technical string (or nothing) instead of a
    human phrase; the original text stays in the log. */
 const ENGINE_FALLBACK = 'Обход не запустился: движок завершился с ошибкой.'
 const REQUEST_FALLBACK = 'Не удалось связаться со службой SenBoost.'
+const GAME_FILTER_FALLBACK = 'Не удалось применить настройки Game Filter. Попробуйте ещё раз.'
+/* How long a quiet hint (the probe-busy refusal) stays on screen. */
+const SOFT_HINT_MS = 3000
 const PAGE_TITLE: Record<Screen, string> = {
   home: 'SenBoost',
   settings: 'SenBoost — Настройки',
@@ -28,11 +35,15 @@ const REMOVING_TITLE = 'SenBoost — Удаление'
 import {
   type Diagnostics,
   type EngineStatus,
+  type GameFilterSettings,
   type LinkState,
   type LogBatch,
+  type ProbeState,
   type StrategyInfo,
   type UninstallInfo,
+  type UpdateState,
 } from './types'
+import { DEFAULT_GAME_FILTER } from './lib/game-filter'
 
 /**
  * Application shell: header, active screen and shared engine state.
@@ -58,17 +69,35 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
   const [link, setLink] = useState<LinkState | null>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [error, setError] = useState<string>('')
+  /* Quiet, transient answer for refusals that are not failures — today the
+     helper answering BUSY while a strategy probe owns the engine. One muted
+     line on the screen where the action was refused (Home or Strategies),
+     gone after ~3s; never the red notice and never stored in `error`. */
+  const [softHint, setSoftHint] = useState('')
+  const softHintTimerRef = useRef<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [strategy, setStrategy] = useState<string>('')
   const [strategies, setStrategies] = useState<StrategyInfo[]>([])
   const [closeToTray, setCloseToTray] = useState(true)
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [trayAvailable, setTrayAvailable] = useState(false)
-  const [version, setVersion] = useState('1.0.0')
+  const [version, setVersion] = useState('1.1.0')
+  /* Updater snapshot: pushed by update:state events, seeded once on mount. */
+  const [update, setUpdate] = useState<UpdateState | null>(null)
+  /* Bumped on every update:state event. Async RPC snapshots (mount seed,
+     Check()'s immediate «checking» answer, State() after a failed Update)
+     apply only if no event arrived while they were in flight: otherwise a
+     late response would overwrite the finished snapshot and leave the card
+     stuck on «Проверяем обновления…». */
+  const updateEpochRef = useRef(0)
+  /* Auto strategy probe snapshot: same shape, seeded via ProbeService.State()
+     and kept fresh by probe:state events (also while on another screen). */
+  const [probe, setProbe] = useState<ProbeState | null>(null)
   const [uninstallInfo, setUninstallInfo] = useState<UninstallInfo | null>(null)
   const [uninstallInfoFailed, setUninstallInfoFailed] = useState(false)
-  /* Whether the SenAWG app is running right now; polled because it can open
-     or close while this window stays on screen. */
+  /* Whether SenAWG's VPN tunnel is active right now; polled because it can
+     connect or disconnect while this window stays on screen. An open SenAWG
+     window with the VPN off is not a conflict. */
   const [senawgRunning, setSenawgRunning] = useState(false)
   /* The journal dialog and the uninstall question belong to the shell, not to
      Settings: their triggers are the two icon buttons in the Settings header,
@@ -76,15 +105,41 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
      question is confirmed, the removal screen takes the whole window over
      from the shell until the app quits or a failure hands it back. */
   const [journalOpen, setJournalOpen] = useState(false)
+  /* «Подробный результат» over the Strategies screen: full breakdown of every
+     strategy that has a result in the current (or last) probe run. */
+  const [probeResultsOpen, setProbeResultsOpen] = useState(false)
   const [uninstallOpen, setUninstallOpen] = useState(false)
   const [removing, setRemoving] = useState(false)
   const shellRef = useRef<HTMLDivElement>(null)
   const journalTriggerRef = useRef<HTMLButtonElement>(null)
+  /* The «Подробный результат» icon button in the probe card; the dialog gives
+     focus back to it when it closes. */
+  const probeDetailsRef = useRef<HTMLButtonElement>(null)
   const uninstallTriggerRef = useRef<HTMLButtonElement>(null)
   /* Set when the removal screen hands the window back, so the effect below
      puts focus on the trigger only on a return and never on first render. */
   const restoreFocusRef = useRef(false)
+  const clearSoftHint = useCallback(() => {
+    if (softHintTimerRef.current !== null) {
+      window.clearTimeout(softHintTimerRef.current)
+      softHintTimerRef.current = null
+    }
+    setSoftHint('')
+  }, [])
+  /* Each refusal restarts the same timer: one line, never stacked, and a
+     repeated click only holds it a little longer (the text does not change,
+     so the polite live region does not re-announce it). */
+  const showSoftHint = useCallback((text: string) => {
+    if (softHintTimerRef.current !== null) window.clearTimeout(softHintTimerRef.current)
+    setSoftHint(text)
+    softHintTimerRef.current = window.setTimeout(() => {
+      softHintTimerRef.current = null
+      setSoftHint('')
+    }, SOFT_HINT_MS)
+  }, [])
   const closeJournal = useCallback(() => setJournalOpen(false), [])
+  const closeProbeResults = useCallback(() => setProbeResultsOpen(false), [])
+  const openProbeResults = useCallback(() => setProbeResultsOpen(true), [])
   const closeUninstall = useCallback(() => setUninstallOpen(false), [])
   const startRemoval = useCallback(() => {
     setUninstallOpen(false)
@@ -98,6 +153,18 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
   useEffect(() => {
     document.title = removing ? REMOVING_TITLE : PAGE_TITLE[screen]
   }, [screen, removing])
+
+  /* The quiet hint belongs to the screen where the action was refused: leaving
+     the screen drops it (and its timer). Unmounting drops the timer too. */
+  useEffect(() => {
+    clearSoftHint()
+  }, [screen, clearSoftHint])
+  useEffect(
+    () => () => {
+      if (softHintTimerRef.current !== null) window.clearTimeout(softHintTimerRef.current)
+    },
+    [],
+  )
 
   /* After a handoff from the setup screen the installer's focused node is
      gone, so focus moves to the shell as soon as the cover lifts: the next Tab
@@ -184,12 +251,36 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
     const offLink = Events.On('helper:link', (event) => {
       setLink(event.data as unknown as LinkState)
     })
+    const offUpdate = Events.On('update:state', (event) => {
+      updateEpochRef.current += 1
+      setUpdate(event.data as unknown as UpdateState)
+    })
+    const updateSeedEpoch = updateEpochRef.current
+    UpdateService.State()
+      .then((value) => {
+        if (alive && updateEpochRef.current === updateSeedEpoch) {
+          setUpdate(value as unknown as UpdateState)
+        }
+      })
+      .catch(() => undefined)
+    ProbeService.State()
+      .then((value) => {
+        if (!alive) return
+        setProbe((previous) => mergeProbeSnapshot(previous, value as unknown as ProbeState))
+      })
+      .catch(() => undefined)
+    const offProbe = Events.On('probe:state', (event) => {
+      const next = event.data as unknown as ProbeState
+      setProbe((previous) => mergeProbeSnapshot(previous, next))
+    })
 
     return () => {
       alive = false
       offState?.()
       offLog?.()
       offLink?.()
+      offUpdate?.()
+      offProbe?.()
     }
   }, [])
 
@@ -203,7 +294,7 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
         .catch(() => undefined)
     }
     check()
-    const timer = window.setInterval(check, 2000)
+    const timer = window.setInterval(check, 5000)
     return () => {
       alive = false
       window.clearInterval(timer)
@@ -233,6 +324,22 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
     state === 'error' ? humanError(status?.error, ENGINE_FALLBACK) || ENGINE_FALLBACK : ''
   const shownError = humanError(error, REQUEST_FALLBACK)
   const linkDown = demoLink || link?.connected === false
+  /* Home header cue: the same condition as the filled «Обновить» button on
+     the Settings version card — an update exists and can actually be
+     installed (no-build / error / uptodate show nothing). */
+  const updateAvailable = update?.status === 'available' && Boolean(update.canInstall)
+  /* The strategy the finished auto probe recommends: its best id, and only
+     while that best result started, has checks and passed at least one (an
+     all-failed run never turns the Home row green). Any other probe status —
+     running, cancelled, error, idle — clears it. */
+  const recommendedStrategyId = (() => {
+    if (!probe || probe.status !== 'done') return ''
+    const bestId = probe.bestStrategyId
+    if (!bestId) return ''
+    const best = (probe.results ?? []).find((item) => item.strategyId === bestId)
+    if (!best || !best.started || best.total <= 0 || best.score <= 0) return ''
+    return bestId
+  })()
 
   const toggleEngine = useCallback(async () => {
     if (busy || transitional) return
@@ -244,23 +351,44 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
         : await EngineService.Start(strategy)
       setStatus(next as unknown as EngineStatus)
     } catch (err) {
-      setError(errorText(err))
+      if (isProbeBusy(err)) {
+        /* A running probe owns the engine: nothing broke, so the refusal is a
+           quiet hint instead of the red notice. */
+        showSoftHint(errorText(err))
+      } else {
+        setError(errorText(err))
+      }
     } finally {
       setBusy(false)
     }
-  }, [busy, running, strategy, transitional])
+  }, [busy, running, showSoftHint, strategy, transitional])
 
-  const chooseStrategy = useCallback(async (id: string) => {
-    setStrategy(id)
-    setError('')
-    setScreen('home')
-    try {
-      const next = await EngineService.SetStrategy(id)
-      setStatus(next as unknown as EngineStatus)
-    } catch (err) {
-      setError(errorText(err))
-    }
-  }, [])
+  /* Choosing a row on «Стратегии»: the service is asked first, and the list
+     and «Главная» only follow once it agreed. While a probe is running the
+     helper refuses (BUSY): the row does not become «chosen», the screen stays
+     on the list and the same quiet hint explains why. Real failures keep the
+     old way — the choice is shown and the red notice tells what went wrong on
+     «Главной». */
+  const chooseStrategy = useCallback(
+    async (id: string) => {
+      setError('')
+      try {
+        const next = await EngineService.SetStrategy(id)
+        setStrategy(id)
+        setStatus(next as unknown as EngineStatus)
+        setScreen('home')
+      } catch (err) {
+        if (isProbeBusy(err)) {
+          showSoftHint(errorText(err))
+          return
+        }
+        setStrategy(id)
+        setError(errorText(err))
+        setScreen('home')
+      }
+    },
+    [showSoftHint],
+  )
 
   /* «Повторить» on the «нет связи» notice: ask the helper for a fresh snapshot;
      a live answer also restores the link state. */
@@ -314,6 +442,83 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
         ? ''
         : 'SenBoost не установлен'
 
+  /* «Проверить» / «Повторить» on the version card: starts a fresh check; the
+     result arrives both as the returned snapshot and as update:state. */
+  const checkUpdate = useCallback(async () => {
+    const epoch = updateEpochRef.current
+    try {
+      const next = await UpdateService.Check()
+      /* Check() answers with the initial «checking» snapshot (or the current
+         one when a check is already running). If a later update:state event
+         arrived first, this response is stale. */
+      if (next && updateEpochRef.current === epoch) {
+        setUpdate(next as unknown as UpdateState)
+      }
+    } catch {
+      /* The state event still carries any failure code and message. */
+    }
+  }, [])
+
+  /* «Обновить до X»: downloads, verifies the SHA-256 checksum and launches the
+     installer in the background; the card follows the update:state events. */
+  const applyUpdate = useCallback(async () => {
+    try {
+      await UpdateService.Update()
+    } catch {
+      const epoch = updateEpochRef.current
+      UpdateService.State()
+        .then((next) => {
+          if (updateEpochRef.current === epoch) setUpdate(next as unknown as UpdateState)
+        })
+        .catch(() => undefined)
+    }
+  }, [])
+
+  /* «Подобрать стратегию» / «Остановить» on the probe card: the service
+     answers with a snapshot and the run itself reports through probe:state;
+     the best strategy is applied and saved by the backend, so the list and
+     «Главная» follow engine:state without a SetStrategy call here. */
+  const startProbe = useCallback(async () => {
+    setError('')
+    try {
+      const next = await ProbeService.Start()
+      if (next) {
+        /* A fast run (e.g. SenAWG blocks every strategy immediately) can emit
+           its final event before this response resolves; merging keeps the
+           terminal snapshot instead of reviving «running». */
+        setProbe((previous) => mergeProbeSnapshot(previous, next as unknown as ProbeState))
+      }
+    } catch (err) {
+      setError(errorText(err))
+      /* A refused start (busy engine, run already active) still leaves the
+         helper with a snapshot worth showing; ask for it, best effort. */
+      ProbeService.State()
+        .then((next) => {
+          if (!next) return
+          setProbe((previous) => mergeProbeSnapshot(previous, next as unknown as ProbeState))
+        })
+        .catch(() => undefined)
+    }
+  }, [])
+
+  const cancelProbe = useCallback(async () => {
+    setError('')
+    try {
+      const next = await ProbeService.Cancel()
+      if (next) {
+        setProbe((previous) => mergeProbeSnapshot(previous, next as unknown as ProbeState))
+      }
+    } catch (err) {
+      setError(errorText(err))
+      ProbeService.State()
+        .then((next) => {
+          if (!next) return
+          setProbe((previous) => mergeProbeSnapshot(previous, next as unknown as ProbeState))
+        })
+        .catch(() => undefined)
+    }
+  }, [])
+
   const toggleEngineAutoStart = useCallback(async () => {
     if (!status) return
     const next = !status.autoStart
@@ -327,6 +532,26 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
     }
   }, [status])
 
+  /* Game Filter dialog «Применить»: the service saves the mode and both port
+     lists and restarts a running engine with the current strategy, answering
+     with the fresh EngineStatus (also sent as engine:state). The dialog owns
+     its draft and its error line: a refusal (a strategy probe is running, the
+     engine is busy) is rethrown as a human phrase so the dialog stays open
+     with the user's input, and the app-level notice is left alone. */
+  const applyEngineGameFilter = useCallback(async (next: GameFilterSettings) => {
+    setError('')
+    /* The generated binding types the argument with its own GameFilterMode
+       string enum; the plain {mode, tcpRange, udpRange} object serialises to
+       the same JSON the helper expects. */
+    const payload = next as unknown as Parameters<typeof EngineService.SetGameFilter>[0]
+    try {
+      const updated = await EngineService.SetGameFilter(payload)
+      setStatus(updated as unknown as EngineStatus)
+    } catch (err) {
+      throw new Error(humanError(errorText(err), GAME_FILTER_FALLBACK) || GAME_FILTER_FALLBACK)
+    }
+  }, [])
+
   return (
     <>
       <div className="shell" ref={shellRef} tabIndex={-1}>
@@ -336,6 +561,12 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
           screen={screen}
           onOpenSettings={() => setScreen('settings')}
           onBack={() => setScreen('home')}
+          /* Home only: an upward arrow left of the gear whenever an update is
+             available and installable; it opens Settings, where the version
+             card carries «Обновить». */
+          updateAvailable={updateAvailable}
+          updateVersion={update?.latest}
+          onOpenUpdate={() => setScreen('settings')}
           journalTriggerRef={journalTriggerRef}
           uninstallTriggerRef={uninstallTriggerRef}
           uninstallReady={uninstallReady}
@@ -355,6 +586,8 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
             engineError={engineError}
             linkDown={linkDown}
             senawgRunning={senawgRunning}
+            recommendedStrategyId={recommendedStrategyId}
+            hint={softHint}
             onToggle={() => void toggleEngine()}
             onOpenStrategies={() => setScreen('strategies')}
             onRetryLink={() => void retryLink()}
@@ -366,22 +599,35 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
             strategies={strategies}
             strategy={strategy}
             running={running}
+            probe={probe}
+            error={shownError}
+            hint={softHint}
             onChoose={(id) => void chooseStrategy(id)}
+            onStartProbe={() => void startProbe()}
+            onCancelProbe={() => void cancelProbe()}
+            onOpenProbeResults={openProbeResults}
+            probeDetailsRef={probeDetailsRef}
           />
         ) : null}
 
         {screen === 'settings' ? (
           <SettingsScreen
             version={version}
+            update={update}
             error={shownError}
             trayAvailable={trayAvailable}
             closeToTray={closeToTray}
             launchAtLogin={launchAtLogin}
             autoStart={Boolean(status?.autoStart)}
+            gameFilter={status?.gameFilter ?? DEFAULT_GAME_FILTER}
+            engineRunning={running}
             uninstallHint={uninstallHint}
             onCloseToTray={() => void toggleCloseToTray()}
             onLaunchAtLogin={() => void toggleLaunchAtLogin()}
             onEngineAutoStart={() => void toggleEngineAutoStart()}
+            onEngineGameFilter={applyEngineGameFilter}
+            onCheckUpdate={() => void checkUpdate()}
+            onUpdate={() => void applyUpdate()}
           />
         ) : null}
 
@@ -395,6 +641,18 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
             state={state}
             onClose={closeJournal}
             returnFocusRef={journalTriggerRef}
+          />
+        ) : null}
+
+        {/* The probe breakdown lives only while there are results to show; if
+            a new run or an error snapshot clears them, the dialog goes with
+            them. Escape, the cross and the scrim close it and focus returns
+            to the «Подробный результат» button in the probe card. */}
+        {probeResultsOpen && probe && (probe.results?.length ?? 0) > 0 ? (
+          <ProbeResultsDialog
+            probe={probe}
+            onClose={closeProbeResults}
+            returnFocusRef={probeDetailsRef}
           />
         ) : null}
 

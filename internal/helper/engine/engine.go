@@ -3,7 +3,10 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
+
+	"github.com/maeneko/senboost/internal/contract"
 )
 
 // State mirrors contract.EngineState without importing the contract package:
@@ -50,7 +53,18 @@ type Engine interface {
 	Start(ctx context.Context, strategyID string) error
 	Stop(ctx context.Context) error
 	SetStrategy(strategyID string) error
+	// SetGameFilter applies Flowseal's Game Filter mode and port ranges.
+	SetGameFilter(settings contract.GameFilterSettings) error
 	Status() Status
 	Logs() []string
 	SetObserver(Observer)
+}
+
+// gameFilterLogLine renders the human-readable engine log line for a Game
+// Filter setting.
+func gameFilterLogLine(settings contract.GameFilterSettings) string {
+	if settings.Mode == contract.GameFilterOff || settings.Mode == "" {
+		return "game filter disabled"
+	}
+	return fmt.Sprintf("game filter: %s tcp=%s udp=%s", settings.Mode, settings.TCPRange, settings.UDPRange)
 }

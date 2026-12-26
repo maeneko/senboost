@@ -117,6 +117,11 @@ input {
   gap: 6px;
 }
 
+/* Game Filter plants: two rows of two, so «TCP и UDP» and «свои порты» fit. */
+.engine-grid.gf-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .engine-grid button {
   padding: 8px 4px;
   border-color: #d5dae0;
@@ -222,8 +227,11 @@ input:disabled {
 }
 
 .lab-snapshot dd {
+  min-width: 0;
   margin: 0;
   font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .lab-state[data-state='on'] {

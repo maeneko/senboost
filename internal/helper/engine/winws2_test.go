@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/maeneko/senboost/internal/contract"
 	"github.com/maeneko/senboost/internal/strategies"
 )
 
@@ -51,7 +52,7 @@ func TestBuildWinws2ArgsALT(t *testing.T) {
 	if !ok {
 		t.Fatal("alt is missing")
 	}
-	opts := winws2Options(root, binDir)
+	opts := winws2Options(root, binDir, contract.DefaultGameFilterSettings())
 
 	args, err := buildWinws2Args(strategy, opts)
 	if err != nil {
@@ -105,7 +106,7 @@ func TestBuildWinws2ArgsALT(t *testing.T) {
 func TestBuildWinws2ArgsWithoutYoutubeWS(t *testing.T) {
 	root, binDir := fakeAssets(t)
 	strategy, _ := strategies.Get("general")
-	opts := winws2Options(root, binDir)
+	opts := winws2Options(root, binDir, contract.DefaultGameFilterSettings())
 	opts.YoutubeWS = false
 
 	args, err := buildWinws2Args(strategy, opts)
@@ -128,9 +129,102 @@ func TestBuildWinws2ArgsWithoutYoutubeWS(t *testing.T) {
 
 func TestBuildWinws2ArgsRejectsEmptyStrategy(t *testing.T) {
 	root, binDir := fakeAssets(t)
-	if _, err := buildWinws2Args(strategies.Strategy{}, winws2Options(root, binDir)); err == nil {
+	if _, err := buildWinws2Args(strategies.Strategy{}, winws2Options(root, binDir, contract.DefaultGameFilterSettings())); err == nil {
 		t.Fatal("expected an error for an empty strategy")
 	}
+}
+
+func TestBuildWinws2ArgsGameFilter(t *testing.T) {
+	root, binDir := fakeAssets(t)
+	strategy, ok := strategies.Get("alt")
+	if !ok {
+		t.Fatal("alt is missing")
+	}
+	const tcpRange = "20000-30000,4444"
+	const udpRange = "40000-40100,5353"
+
+	tests := []struct {
+		name     string
+		settings contract.GameFilterSettings
+		wantTCP  string
+		wantUDP  string
+	}{
+		{
+			name:     "off keeps port 12",
+			settings: contract.GameFilterSettings{Mode: contract.GameFilterOff, TCPRange: tcpRange, UDPRange: udpRange},
+			wantTCP:  "12",
+			wantUDP:  "12",
+		},
+		{
+			name:     "tcp-udp uses both ranges",
+			settings: contract.GameFilterSettings{Mode: contract.GameFilterTCPUDP, TCPRange: tcpRange, UDPRange: udpRange},
+			wantTCP:  tcpRange,
+			wantUDP:  udpRange,
+		},
+		{
+			name:     "tcp uses tcp range only",
+			settings: contract.GameFilterSettings{Mode: contract.GameFilterTCP, TCPRange: tcpRange, UDPRange: udpRange},
+			wantTCP:  tcpRange,
+			wantUDP:  "12",
+		},
+		{
+			name:     "udp uses udp range only",
+			settings: contract.GameFilterSettings{Mode: contract.GameFilterUDP, TCPRange: tcpRange, UDPRange: udpRange},
+			wantTCP:  "12",
+			wantUDP:  udpRange,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args, err := buildWinws2Args(strategy, winws2Options(root, binDir, tt.settings))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"--wf-tcp-out=80,443,2053,2083,2087,2096,8443," + tt.wantTCP,
+				"--wf-udp-out=443,19294-19344,50000-50100," + tt.wantUDP,
+				"--filter-tcp=" + tt.wantTCP,
+				"--filter-udp=" + tt.wantUDP,
+			} {
+				if !hasArg(args, want) {
+					t.Errorf("Game Filter args missing %q\nargs: %s", want, strings.Join(args, "\n"))
+				}
+			}
+			for _, arg := range args {
+				if strings.Contains(arg, "%") {
+					t.Fatalf("unresolved placeholder %q", arg)
+				}
+			}
+		})
+	}
+
+	t.Run("default range when enabled", func(t *testing.T) {
+		settings := contract.DefaultGameFilterSettings()
+		settings.Mode = contract.GameFilterTCPUDP
+		args, err := buildWinws2Args(strategy, winws2Options(root, binDir, settings))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"--wf-tcp-out=80,443,2053,2083,2087,2096,8443," + contract.DefaultGameFilterPorts,
+			"--wf-udp-out=443,19294-19344,50000-50100," + contract.DefaultGameFilterPorts,
+			"--filter-tcp=" + contract.DefaultGameFilterPorts,
+			"--filter-udp=" + contract.DefaultGameFilterPorts,
+		} {
+			if !hasArg(args, want) {
+				t.Errorf("default Game Filter args missing %q\nargs: %s", want, strings.Join(args, "\n"))
+			}
+		}
+	})
+}
+
+func hasArg(args []string, want string) bool {
+	for _, arg := range args {
+		if arg == want {
+			return true
+		}
+	}
+	return false
 }
 
 func withTrailingSeparator(dir string) string {

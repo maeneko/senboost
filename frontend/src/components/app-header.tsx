@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 import icon from '../assets/senboost-icon.png'
-import { LogIcon, TrashIcon } from './icons'
+import { LogIcon, TrashIcon, UpdateIcon } from './icons'
 
 export type Screen = 'home' | 'settings' | 'strategies'
 
@@ -23,6 +23,13 @@ interface AppHeaderProps {
   screen: Screen
   onOpenSettings: () => void
   onBack: () => void
+  /* Home only: shown left of the gear while an update is available and can
+     actually be installed (the same condition as the filled «Обновить» on the
+     Settings version card). Clicking it opens Settings, where that card is;
+     the optional version names the update in the button's tooltip and name. */
+  updateAvailable: boolean
+  updateVersion?: string
+  onOpenUpdate: () => void
   /* Settings-only controls: the journal and the destructive action live in the
      header now. The refs point at the two buttons so the dialogs can give
      focus back to the trigger that opened them, and the trash describes itself
@@ -58,14 +65,19 @@ function BackIcon() {
  * shifts sideways. The title itself is a vertical drum: «Настройки», «SenBoost»
  * and «Стратегии» sit on one strip under a one-line window and the strip rolls
  * to the current screen instead of remounting or fading. On the right, home has
- * the gear; Settings trades it for two quiet icon buttons — journal and the
- * trash that asks to remove SenBoost — so the version stays only in its status
- * card and no text crowds the title.
+ * the gear, and — only while an update is available and installable — a quiet
+ * upward arrow in the primary accent right beside it that opens Settings,
+ * where the version card carries «Обновить». Settings trades the gear for two
+ * quiet icon buttons — journal and the trash that asks to remove SenBoost — so
+ * the version stays only in its status card and no text crowds the title.
  */
 export default function AppHeader({
   screen,
   onOpenSettings,
   onBack,
+  updateAvailable,
+  updateVersion,
+  onOpenUpdate,
   journalTriggerRef,
   uninstallTriggerRef,
   uninstallReady,
@@ -73,6 +85,7 @@ export default function AppHeader({
   onOpenJournal,
   onOpenUninstall,
 }: AppHeaderProps) {
+  const updateLabel = updateVersion ? `Доступно обновление ${updateVersion}` : 'Доступно обновление'
   return (
     <header className="app-header">
       <div className="header-lead">
@@ -115,15 +128,33 @@ export default function AppHeader({
 
       <div className="header-actions">
         {screen === 'home' ? (
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onOpenSettings}
-            aria-label="Настройки"
-            title="Настройки"
-          >
-            <GearIcon />
-          </button>
+          <>
+            {/* Update cue immediately left of the gear: the same 44px cell and
+                20px glyph as the gear, only in the primary accent. It is not a
+                badge — the arrow alone reads as «есть обновление» — and it
+                takes no place at all when there is nothing to install, so the
+                gear keeps its right edge and the title never shifts. */}
+            {updateAvailable ? (
+              <button
+                type="button"
+                className="icon-button icon-button-update"
+                onClick={onOpenUpdate}
+                aria-label={updateLabel}
+                title={updateLabel}
+              >
+                <UpdateIcon />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onOpenSettings}
+              aria-label="Настройки"
+              title="Настройки"
+            >
+              <GearIcon />
+            </button>
+          </>
         ) : null}
 
         {screen === 'settings' ? (

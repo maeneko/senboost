@@ -29,8 +29,9 @@ export function Diagnostics(): $CancellablePromise<helperclient$0.Diagnostics> {
 }
 
 /**
- * SenAWGRunning reports whether another bypass app (SenAWG) is running; the
- * engine refuses to start while it is, and the home card shows the hint.
+ * SenAWGRunning reports whether SenAWG's VPN tunnel is active; the engine
+ * refuses to start while it is, and the home card shows the hint. An open
+ * SenAWG window with the VPN switched off does not count.
  */
 export function SenAWGRunning(): $CancellablePromise<boolean> {
     return $Call.ByID(1002201354);
@@ -41,6 +42,13 @@ export function SenAWGRunning(): $CancellablePromise<boolean> {
  */
 export function SetAutoStart(enabled: boolean): $CancellablePromise<contract$0.EngineStatus> {
     return $Call.ByID(3527441149, enabled);
+}
+
+/**
+ * SetGameFilter applies Flowseal's Game Filter mode and port ranges.
+ */
+export function SetGameFilter(settings: contract$0.GameFilterSettings): $CancellablePromise<contract$0.EngineStatus> {
+    return $Call.ByID(874158924, settings);
 }
 
 /**

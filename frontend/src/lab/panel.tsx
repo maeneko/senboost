@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { STRATEGIES } from './fixtures'
+import type { GameFilterSettings } from '../types'
 import type {
   LabCommandBody,
   LabEngineCommand,
   LabPage,
+  LabProbeCommand,
   LabSetupMode,
   LabSize,
   LabSnapshot,
   LabSnapshotMessage,
   LabTheme,
+  LabUpdateCommand,
 } from './protocol'
 import { LAB_CHANNEL } from './protocol'
 
@@ -22,6 +25,48 @@ const ENGINE_ACTIONS: Array<{ id: LabEngineCommand; label: string }> = [
   { id: 'on', label: 'on' },
   { id: 'stop', label: 'stop' },
   { id: 'error', label: 'error' },
+]
+
+const UPDATE_ACTIONS: Array<{ id: LabUpdateCommand; label: string }> = [
+  { id: 'uptodate', label: 'uptodate' },
+  { id: 'available', label: 'available' },
+  { id: 'downloading', label: 'downloading' },
+  { id: 'ready', label: 'ready' },
+  { id: 'installing', label: 'installing' },
+  { id: 'error', label: 'error' },
+  { id: 'nobuild', label: 'no build' },
+]
+
+const PROBE_ACTIONS: Array<{ id: LabProbeCommand; label: string }> = [
+  { id: 'idle', label: 'idle' },
+  { id: 'running', label: 'running' },
+  { id: 'running-checks', label: 'running-checks' },
+  { id: 'done-all', label: 'done-all' },
+  { id: 'done-partial', label: 'done-partial' },
+  { id: 'cancelled', label: 'cancelled' },
+  { id: 'error', label: 'error' },
+]
+
+/* Game Filter values the panel can plant in the page without opening the
+   dialog: off, both protocols on the defaults, a custom pair of lists and a
+   TCP-only setup. */
+const GAME_FILTER_PLANTS: Array<{ id: string; label: string; settings: GameFilterSettings }> = [
+  { id: 'off', label: 'выкл', settings: { mode: 'off', tcpRange: '1024-65535', udpRange: '1024-65535' } },
+  {
+    id: 'tcp-udp',
+    label: 'TCP и UDP',
+    settings: { mode: 'tcp-udp', tcpRange: '1024-65535', udpRange: '1024-65535' },
+  },
+  {
+    id: 'custom',
+    label: 'свои порты',
+    settings: { mode: 'tcp-udp', tcpRange: '443,1024-65535', udpRange: '50000-65535' },
+  },
+  {
+    id: 'tcp',
+    label: 'TCP',
+    settings: { mode: 'tcp', tcpRange: '443,1024-65535', udpRange: '1024-65535' },
+  },
 ]
 
 const PAGE_SRC: Record<LabPage, string> = {
@@ -116,11 +161,25 @@ export default function LabPanel() {
   const status = snapshot?.status
   const engineState = status?.state ?? 'off'
   const strategyID = status?.strategyId ?? STRATEGIES[0]?.id ?? ''
+  const gameFilter = status?.gameFilter
+  const gameFilterPlanted = (item: GameFilterSettings) =>
+    gameFilter?.mode === item.mode &&
+    gameFilter?.tcpRange === item.tcpRange &&
+    gameFilter?.udpRange === item.udpRange
   const connected = snapshot?.link.connected ?? true
   const setupFail = snapshot?.setupFail ?? false
   const uninstallFail = snapshot?.uninstallFail ?? false
   const installed = snapshot?.installed ?? true
   const senawgRunning = snapshot?.senawgRunning ?? false
+  const update = snapshot?.update
+  const updateStatus = update?.status ?? 'idle'
+  const updateNoBuild = update?.status === 'available' && !update.canInstall
+  const probe = snapshot?.probe
+  const probeStatus = probe?.status ?? 'idle'
+  /* Both planted running scenarios report status «running»; the check
+     counters tell the 3-of-24 / 5-of-6 one from the 9-of-24 / 2-of-6 one. */
+  const probeRunningChecks =
+    probeStatus === 'running' && probe?.completed === 3 && probe?.checkCompleted === 5
   const dimensions = SIZE[size]
   const source = page === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[page]
 
@@ -213,6 +272,56 @@ export default function LabPanel() {
             ))}
           </select>
           <p className="lab-hint">24 стратегии из internal/strategies/strategies.json</p>
+        </section>
+
+        <section className="lab-group">
+          <h2>Game Filter</h2>
+          <div className="engine-grid gf-grid" role="group" aria-label="Настройки Game Filter">
+            {GAME_FILTER_PLANTS.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                data-active={gameFilterPlanted(item.settings)}
+                disabled={!ready}
+                onClick={() =>
+                  run(`game filter: ${item.label}`, { type: 'lab:set-game-filter', settings: item.settings })
+                }
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <p className="lab-hint">Подставляет режим и диапазоны в обход диалога — для скриншотов строки и окна</p>
+        </section>
+
+        <section className="lab-group">
+          <h2>Подбор стратегии</h2>
+          <div className="engine-grid" role="group" aria-label="Сценарий подбора стратегии">
+            {PROBE_ACTIONS.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                data-active={
+                  item.id === 'done-all'
+                    ? probeStatus === 'done' && probe?.applied === true
+                    : item.id === 'done-partial'
+                      ? probeStatus === 'done' && probe?.applied !== true
+                      : item.id === 'running-checks'
+                        ? probeRunningChecks
+                        : item.id === 'running'
+                          ? probeStatus === 'running' && !probeRunningChecks
+                          : probeStatus === item.id
+                }
+                disabled={!ready}
+                onClick={() => run(`probe: ${item.label}`, { type: 'lab:set-probe', state: item.id })}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <p className="lab-hint">
+            Start / Cancel в iframe проигрывают прогон по 24 стратегиям: проверки стратегии идут по одной
+          </p>
         </section>
 
         <section className="lab-group">
@@ -325,6 +434,25 @@ export default function LabPanel() {
         </section>
 
         <section className="lab-group">
+          <h2>Обновление</h2>
+          <div className="engine-grid" role="group" aria-label="Состояние обновления">
+            {UPDATE_ACTIONS.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                data-active={
+                  item.id === 'nobuild' ? updateNoBuild : !updateNoBuild && updateStatus === item.id
+                }
+                disabled={!ready}
+                onClick={() => run(`update: ${item.label}`, { type: 'lab:set-update', state: item.id })}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="lab-group">
           <h2>Оформление</h2>
           <div className="seg" role="group" aria-label="Тема">
             <button type="button" data-active={theme === 'light'} onClick={() => setTheme('light')}>
@@ -370,8 +498,36 @@ export default function LabPanel() {
               <dd>{connected ? 'connected' : 'lost'}</dd>
             </div>
             <div>
+              <dt>game filter</dt>
+              <dd>
+                {gameFilter
+                  ? `${gameFilter.mode} · TCP ${gameFilter.tcpRange} · UDP ${gameFilter.udpRange}`
+                  : '—'}
+              </dd>
+            </div>
+            <div>
               <dt>стратегия</dt>
               <dd className="mono">{strategyID}</dd>
+            </div>
+            <div>
+              <dt>подбор</dt>
+              <dd>
+                {probeStatus}
+                {probe && probe.total > 0 && probeStatus !== 'idle'
+                  ? ` · ${probe.completed} из ${probe.total}`
+                  : ''}
+                {probeStatus === 'running' && probe && probe.checkTotal > 0
+                  ? ` · проверки ${probe.checkCompleted} из ${probe.checkTotal}`
+                  : ''}
+                {probeStatus === 'done' ? (probe?.applied ? ' · применена' : ' · не применена') : ''}
+              </dd>
+            </div>
+            <div>
+              <dt>обновление</dt>
+              <dd>
+                {updateNoBuild ? 'no build' : updateStatus}
+                {update?.latest ? ` · ${update.latest}` : ''}
+              </dd>
             </div>
           </dl>
           {status?.error ? <p className="lab-error">{status.error}</p> : null}

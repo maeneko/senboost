@@ -54,6 +54,15 @@ func (c *Client) SetAutoStart(ctx context.Context, enabled bool) (contract.Engin
 	return derefStatus(resp.Status), nil
 }
 
+// SetGameFilter applies Flowseal's Game Filter mode and port ranges.
+func (c *Client) SetGameFilter(ctx context.Context, settings contract.GameFilterSettings) (contract.EngineStatus, error) {
+	resp, err := c.Call(ctx, contract.Request{Cmd: contract.CmdGameFilterSet, GameFilter: &settings})
+	if err != nil {
+		return contract.EngineStatus{}, err
+	}
+	return derefStatus(resp.Status), nil
+}
+
 // Lists returns all builtin and user lists.
 func (c *Client) Lists(ctx context.Context) ([]contract.List, error) {
 	resp, err := c.Call(ctx, contract.Request{Cmd: contract.CmdListsGet})

@@ -24,6 +24,35 @@ const (
 // both ranges point at the unused port 12, so no game traffic is captured.
 const DefaultGameFilter = "12"
 
+// DefaultGameFilterPorts is the default range Flowseal captures when a game
+// filter protocol is enabled without a custom port list.
+const DefaultGameFilterPorts = "1024-65535"
+
+// GameFilterRanges maps a Game Filter mode ("off", "tcp-udp", "tcp", "udp")
+// and the configured port lists to the %GameFilterTCP% / %GameFilterUDP%
+// placeholder values. Protocols not selected by the mode use DefaultGameFilter
+// so no traffic is captured for them.
+func GameFilterRanges(mode, tcpRange, udpRange string) (tcp, udp string) {
+	tcpRange = strings.TrimSpace(tcpRange)
+	if tcpRange == "" {
+		tcpRange = DefaultGameFilterPorts
+	}
+	udpRange = strings.TrimSpace(udpRange)
+	if udpRange == "" {
+		udpRange = DefaultGameFilterPorts
+	}
+	switch mode {
+	case "tcp-udp":
+		return tcpRange, udpRange
+	case "tcp":
+		return tcpRange, DefaultGameFilter
+	case "udp":
+		return DefaultGameFilter, udpRange
+	default:
+		return DefaultGameFilter, DefaultGameFilter
+	}
+}
+
 // Options are the machine-specific values substituted into a strategy.
 type Options struct {
 	// BinDir holds winws2.exe and the .bin fake payloads. It is currently only

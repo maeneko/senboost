@@ -4,7 +4,7 @@
 // The iframe is the real app entry (index.html / setup.html), so the panel can
 // only talk to it through postMessage: commands go down, snapshots go up.
 
-import type { EngineStatus, LinkState, StrategyInfo } from '../types'
+import type { EngineStatus, GameFilterSettings, LinkState, ProbeState, StrategyInfo, UpdateState } from '../types'
 
 export const LAB_CHANNEL = 'senboost-lab'
 
@@ -13,6 +13,22 @@ export type LabSize = '520x520' | '360x560'
 export type LabPage = 'index' | 'setup'
 export type LabSetupMode = 'setup' | 'home'
 export type LabEngineCommand = 'off' | 'on' | 'stop' | 'error'
+export type LabUpdateCommand =
+  | 'uptodate'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'installing'
+  | 'error'
+  | 'nobuild'
+export type LabProbeCommand =
+  | 'idle'
+  | 'running'
+  | 'running-checks'
+  | 'done-all'
+  | 'done-partial'
+  | 'cancelled'
+  | 'error'
 
 /** Commands the panel sends into the iframe. */
 export type LabCommandBody =
@@ -25,6 +41,9 @@ export type LabCommandBody =
   | { type: 'lab:set-uninstall-fail'; enabled: boolean }
   | { type: 'lab:set-installed'; installed: boolean }
   | { type: 'lab:set-senawg'; enabled: boolean }
+  | { type: 'lab:set-update'; state: LabUpdateCommand }
+  | { type: 'lab:set-probe'; state: LabProbeCommand }
+  | { type: 'lab:set-game-filter'; settings: GameFilterSettings }
   | { type: 'lab:open-setup' }
   | { type: 'lab:snapshot-request' }
 
@@ -43,6 +62,8 @@ export interface LabSnapshot {
   uninstallFail: boolean
   installed: boolean
   senawgRunning: boolean
+  update: UpdateState
+  probe: ProbeState
 }
 
 export interface LabSnapshotMessage {

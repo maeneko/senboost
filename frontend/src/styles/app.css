@@ -208,6 +208,29 @@ a:hover {
   outline-offset: 2px;
 }
 
+/* Home header update cue (immediately left of the gear): the same 44px cell,
+   20px glyph, pill hover/press layer and 2px focus ring as the gear — only
+   the colour differs, the primary accent, so the upward arrow reads as
+   «можно обновить» at rest. Hover and press keep the accent on a primary
+   state layer instead of the neutral ink the gear uses. It appears only while
+   an update is available and installable, so the gear's right edge and the
+   title never move. */
+.icon-button.icon-button-update {
+  color: var(--primary);
+}
+
+@media (hover: hover) {
+  .icon-button.icon-button-update:not(:disabled):hover {
+    background: color-mix(in srgb, var(--primary) calc(var(--state-hover) * 100%), transparent);
+    color: var(--primary);
+  }
+}
+
+.icon-button.icon-button-update:not(:disabled):active {
+  background: color-mix(in srgb, var(--primary) calc(var(--state-pressed) * 100%), transparent);
+  color: var(--primary);
+}
+
 /* Destructive header action («Удалить SenBoost…»): as quiet as the gear at
    rest, so it never shouts from the corner; only the pointer and press states
    turn it danger. When removal is unavailable it is disabled and drops to the
@@ -402,6 +425,10 @@ a:hover {
   position: relative;
   display: flex;
   align-items: center;
+  /* Rows keep their content height: while the probe is running a result row
+     with its check chips grows to 100/118px and the list scrolls instead of
+     squeezing it down to the 56px minimum. */
+  flex: none;
   gap: var(--space-4);
   width: 100%;
   min-height: 56px;
@@ -431,6 +458,14 @@ a:hover {
   height: 20px;
 }
 
+/* Strategy that passed every probe check: the same 40px circle takes the ok
+   tone of the probe and version cards and holds a check instead of the
+   lightning. Same box, so rows do not move. */
+.strategy-icon-passed {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
 .strategy-name {
   flex: 1;
   min-width: 0;
@@ -440,6 +475,147 @@ a:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* While the probe is running: a row that already has a result carries its
+   score and one chip per check under the name (the same chips the
+   «Подробный результат» dialog shows as its overview). Rows without a result
+   stay plain 56px rows; after the run the chips disappear again. */
+.strategy-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.strategy-main .strategy-name {
+  /* In the column the name takes the full width; no extra share of height. */
+  flex: none;
+}
+
+.strategy-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  min-width: 0;
+}
+
+.strategy-score,
+.strategy-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  white-space: nowrap;
+}
+
+.strategy-score {
+  flex: none;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+}
+
+.strategy-score[data-state='ok'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.strategy-check {
+  min-width: 0;
+  background: var(--surface-container-low);
+  color: var(--on-surface);
+}
+
+.strategy-check[data-state='fail'] {
+  background: var(--error-container);
+  color: var(--on-error-container);
+}
+
+/* A skipped check has no verdict: no fill, muted text, a quiet dash. */
+.strategy-check[data-state='skipped'] {
+  padding-left: 2px;
+  background: transparent;
+  color: var(--on-surface-muted);
+}
+
+.strategy-check-mark {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.strategy-check-mark .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.strategy-check[data-state='ok'] .strategy-check-mark {
+  color: var(--status-ok-fg);
+}
+
+.strategy-check[data-state='skipped'] .strategy-check-mark::before {
+  content: '';
+  width: 7px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.strategy-check-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Narrow window, running: a row with a result becomes a two-line grid —
+   mark, name and the selection check on the first line, the chips across the
+   full row width under them (three lines instead of six inside the name
+   column). Rows without a result use the same grid without the second line. */
+@media (max-width: 420px) {
+  .strategy-row {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) 24px;
+    column-gap: var(--space-3);
+    row-gap: 2px;
+    align-items: center;
+  }
+
+  .strategy-row > .strategy-icon {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .strategy-row > .strategy-main {
+    display: contents;
+  }
+
+  .strategy-row .strategy-name {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .strategy-row > .strategy-mark {
+    grid-column: 3;
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .strategy-row .strategy-checks {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-top: 2px;
+  }
 }
 
 .strategy-mark,
@@ -545,6 +721,34 @@ a:hover {
   color: var(--on-surface-muted);
   font-size: var(--body-small-size);
   line-height: var(--body-small-line);
+}
+
+/* Quiet hints: answers that are not failures — the helper's BUSY while a
+   strategy probe owns the engine. One muted line, 12/16, no icon, no close
+   button, no error code, never an alert; the slot keeps its 16px line while
+   empty, so the words come and go without moving anything. The live region
+   is the inner span (role="status"), rendered by components/soft-hint.tsx. */
+.soft-hint {
+  margin: 0;
+  min-height: var(--body-small-line);
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+/* Home: the caption in the free space under the control card, centred like
+   the screen's other quiet line. One line in 520 (column 472) and in 360
+   (312): the refusal phrase is ~286px at 12px. */
+.soft-hint-home {
+  padding-inline: var(--space-2);
+  text-align: center;
+  text-wrap: pretty;
+}
+
+/* Strategy list: reuses .list-hint for its ink and measure; the slot is
+   reserved for the whole probe run by screens/strategies.tsx. */
+.soft-hint.list-hint {
+  padding-inline: var(--space-1);
 }
 
 .list-empty {
@@ -731,6 +935,36 @@ a:hover {
   padding: var(--space-2) 0;
 }
 
+/* Settings holds four switch rows in one card plus the version card. Row
+   padding is sized so the screen still fits 520×520; on a narrow window the
+   rows, the card air and the gap tighten a step further, which keeps the
+   version card in view at 360×560 without scrolling the screen. */
+/* .card is a flex column with a 16px gap, and the settings rows are its direct
+   children; that gap sat all below a row's content and pushed the next row's
+   divider strip (its top border) down against the row beneath it (22px above
+   the strip, 7px below). Rows stack flush instead. The strip is centred on
+   what the eye sees, not on the line boxes: a title's ink starts ~5px inside
+   its 20px line box while a hint's ink ends ~1.5px above its 16px box, so the
+   row under a strip takes 8px top / 12px bottom (6/10 at 360) and the first/last
+   rows keep the original outer padding so the card edge air is unchanged.
+   Result: the strip sits 13–13.5px from the text ink above and below at 520,
+   11–11.5px at 360. */
+.settings-card {
+  gap: 0;
+}
+
+.settings-screen .settings-row {
+  padding: 8px 0 12px;
+}
+
+.settings-screen .settings-row:first-child {
+  padding-top: 6px;
+}
+
+.settings-screen .settings-row:last-child {
+  padding-bottom: 6px;
+}
+
 .settings-row + .settings-row {
   border-top: 1px solid var(--outline-variant);
 }
@@ -752,34 +986,46 @@ a:hover {
   line-height: var(--body-small-line);
 }
 
+/* Settings switch: 48×28 pill. The 1px ring is an inset shadow, not a border,
+   so the thumb's containing block is the whole 48×28 track: the 20px thumb
+   sits exactly 4px from the outer edge on every side — 4px left, top and
+   bottom when off; 4px right, top and bottom when on (translateX(20px) =
+   48 − 20 − 2×4). The ring itself looks the same as the old 1px border. */
 .toggle {
   position: relative;
   width: 48px;
   height: 28px;
   flex: none;
+  border: 0;
   border-radius: var(--shape-full);
-  border: 1px solid var(--outline);
   background: var(--surface-container);
+  box-shadow: inset 0 0 0 1px var(--outline);
   cursor: pointer;
-  transition: background var(--motion-fast) var(--ease-standard);
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
 }
 
+/* Thumb: cream (light) / warm charcoal (dark) disc with a short 1px/2px
+   shadow. The shadow's reach stays inside the 4px gap, so no dark halo from
+   the thumb crosses the track rim in the dark theme (the old elevation-1
+   cast two 1px-offset shadows that bled to the edge). */
 .toggle::after {
   content: '';
   position: absolute;
-  top: 3px;
-  left: 3px;
+  top: 4px;
+  left: 4px;
   width: 20px;
   height: 20px;
   border-radius: var(--shape-full);
   background: var(--surface-card);
-  box-shadow: var(--elevation-1);
+  box-shadow: 0 1px 2px var(--shadow);
   transition: transform var(--motion-fast) var(--ease-standard);
 }
 
 .toggle[aria-checked='true'] {
   background: var(--primary);
-  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
 }
 
 .toggle[aria-checked='true']::after {
@@ -794,6 +1040,48 @@ a:hover {
 .toggle:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Game Filter row: a proper symmetric text button in the same quiet family as
+   the version card's actions (the card sits right below the row). The pill
+   has equal 12px air on both sides of the word (8px at ≤420px), 40px high and
+   fully rounded. A matching negative right margin of the same size pulls the
+   box back by its own right padding, so the word ends exactly on the row's
+   content edge — the same x the 48px switches above end on — while the pill
+   itself (hover/pressed layer, hit target, focus ring) stays symmetric around
+   the label and extends into the card's padding (24px; 16px at 360px). The
+   2px focus ring with its 2px offset reaches 12 + 4 = 16px past the text edge
+   (487 at 520, 331 at 360), still inside the card edge (496 / 336). */
+.settings-action {
+  flex: none;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  margin-right: calc(var(--space-3) * -1);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--primary);
+  font-size: var(--label-large-size);
+  line-height: var(--label-large-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+@media (hover: hover) {
+  .settings-action:hover {
+    background: color-mix(in srgb, var(--primary) calc(var(--state-hover) * 100%), transparent);
+  }
+}
+
+.settings-action:active {
+  background: color-mix(in srgb, var(--primary) calc(var(--state-pressed) * 100%), transparent);
+}
+
+.settings-action:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 /* ── Settings screen ── */
@@ -1088,11 +1376,473 @@ a:hover {
   background: var(--status-error-dot);
 }
 
+/* ── Probe results dialog ──
+   «Подробный результат» for the auto strategy probe: same scrim, surface-bright
+   card, 28px radius and 1px outline as the journal dialog, with a fixed header
+   and a body that scrolls inside. Each strategy is one block: the familiar
+   compact overview (mark, name, score and the short check chips that used to
+   sit in the list) on top, the detailed list with full labels, verdicts,
+   times and reasons right under it. */
+.probe-results-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(480px, 100%);
+  height: min(460px, 100%);
+  max-height: 100%;
+  padding: var(--space-5) 0 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-extra-large);
+  background: var(--surface-bright);
+  color: var(--on-surface);
+  animation: modal-dialog-in var(--duration-short4) var(--ease-emphasized-decelerate) both;
+}
+
+.probe-results-dialog:focus {
+  outline: none;
+}
+
+.probe-results-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex: none;
+  min-width: 0;
+  padding: 0 var(--space-5);
+}
+
+.probe-results-heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.probe-results-title {
+  margin: 0;
+  font-size: var(--title-medium-size);
+  line-height: var(--title-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.probe-results-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+
+/* Status chip: the status roles' container and text plus a 6px dot, the same
+   pair the log dialog uses for its state chip. */
+.probe-results-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-fg);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.probe-results-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--status-neutral-dot);
+}
+
+.probe-results-status[data-state='running'] {
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.probe-results-status[data-state='running']::before {
+  background: var(--primary);
+}
+
+.probe-results-status[data-state='ok'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.probe-results-status[data-state='ok']::before {
+  background: var(--status-ok-dot);
+}
+
+.probe-results-status[data-state='error'] {
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+}
+
+.probe-results-status[data-state='error']::before {
+  background: var(--status-error-dot);
+}
+
+.probe-results-count {
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.probe-results-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px var(--space-5) var(--space-5);
+}
+
+.probe-results-body:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+  border-radius: var(--radius-inner);
+}
+
+.probe-results-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.probe-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--outline-variant);
+  min-width: 0;
+}
+
+.probe-result:first-child {
+  border-top: 0;
+  padding-top: var(--space-1);
+}
+
+/* Overview head: the list's round mark (green check for a full pass, the
+   orange lightning otherwise), the strategy name with its verdict under it,
+   and the score pill on the right. */
+.probe-result-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.probe-result-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--shape-full);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+}
+
+.probe-result-mark[data-tone='ok'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.probe-result-mark .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.probe-result-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.probe-result-name {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.probe-result-status {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.probe-result-status[data-tone='ok'] {
+  color: var(--status-ok-fg);
+}
+
+.probe-result-status[data-tone='fail'] {
+  color: var(--danger-text);
+}
+
+.probe-result-score {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.probe-result-score[data-state='ok'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+/* Overview chips: the short check chips that used to live in the list rows.
+   They wrap over the full modal width, pass quietly and carry the error tone
+   when a check failed; aria-hidden, because the detailed list below says the
+   same thing with full labels. */
+.probe-result-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  min-width: 0;
+}
+
+.probe-result-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-container-low);
+  color: var(--on-surface);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  white-space: nowrap;
+}
+
+.probe-result-chip[data-state='fail'] {
+  background: var(--error-container);
+  color: var(--on-error-container);
+}
+
+/* A skipped check has no verdict: no fill, muted text, a quiet dash. */
+.probe-result-chip[data-state='skipped'] {
+  padding-left: 2px;
+  background: transparent;
+  color: var(--on-surface-muted);
+}
+
+.probe-result-chip-mark {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.probe-result-chip-mark .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.probe-result-chip[data-state='ok'] .probe-result-chip-mark {
+  color: var(--status-ok-fg);
+}
+
+.probe-result-chip[data-state='skipped'] .probe-result-chip-mark::before {
+  content: '';
+  width: 7px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.probe-result-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.probe-result-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--danger-text);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  overflow-wrap: anywhere;
+}
+
+.probe-result-error .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 1px;
+}
+
+/* Detailed list: full label, verdict, time on the right, reason under the
+   label; 16px rows with no gap keep six checks to six quiet lines. */
+.probe-result-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.probe-result-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.probe-result-check-mark {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 1px;
+}
+
+.probe-result-check-mark .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.probe-result-check[data-state='ok'] .probe-result-check-mark {
+  color: var(--status-ok-fg);
+}
+
+.probe-result-check[data-state='fail'] .probe-result-check-mark {
+  color: var(--danger-text);
+}
+
+.probe-result-check[data-state='skipped'] .probe-result-check-mark::before {
+  content: '';
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--on-surface-muted);
+}
+
+.probe-result-check[data-state='skipped'] .probe-result-check-label {
+  color: var(--on-surface-muted);
+}
+
+.probe-result-check-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.probe-result-check-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  min-width: 0;
+}
+
+.probe-result-check-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--on-surface);
+  overflow-wrap: anywhere;
+}
+
+.probe-result-check-verdict {
+  flex: none;
+  color: var(--on-surface-muted);
+  white-space: nowrap;
+}
+
+.probe-result-check[data-state='fail'] .probe-result-check-verdict {
+  color: var(--danger-text);
+}
+
+.probe-result-check-time {
+  flex: none;
+  min-width: 46px;
+  color: var(--on-surface-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.probe-result-detail {
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  overflow-wrap: anywhere;
+}
+
+.probe-result-none {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.probe-results-empty {
+  margin: var(--space-6) 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  text-align: center;
+}
+
+/* Narrow window: a little less side air; the time column gets narrower. */
+@media (max-width: 420px) {
+  .probe-results-dialog {
+    padding-top: var(--space-4);
+  }
+
+  .probe-results-head {
+    padding: 0 var(--space-4);
+  }
+
+  .probe-results-body {
+    padding: 2px var(--space-4) var(--space-4);
+  }
+
+  .probe-result-check-time {
+    min-width: 40px;
+  }
+}
+
 /* Reduced motion: the dialogs appear at once; every state stays visible. */
 @media (prefers-reduced-motion: reduce) {
   .modal-layer::before,
   .uninstall-dialog,
   .log-dialog,
+  .probe-results-dialog,
   .uninstall-body {
     animation: none;
   }
@@ -2163,14 +2913,393 @@ a:hover {
   }
 }
 
+/* ── Game Filter settings dialog ──
+   Opened from the «Настроить» button of the Game Filter row in Settings: the
+   same scrim and surface-bright card as the other modals, laid out as a short
+   form — four modes in a 2×2 grid of radio cards, then the TCP and UDP port
+   lists. Header and footer (failure line, «Отмена», «Применить») stay put;
+   only the body between them scrolls, and only if a short window cannot show
+   the whole form. */
+
+.game-filter-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(440px, 100%);
+  max-height: 100%;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-extra-large);
+  background: var(--surface-bright);
+  color: var(--on-surface);
+  animation: modal-dialog-in var(--duration-short4) var(--ease-emphasized-decelerate) both;
+}
+
+.game-filter-dialog:focus {
+  outline: none;
+}
+
+.gf-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5) 0;
+}
+
+.gf-title {
+  margin: 0;
+  font-size: var(--title-medium-size);
+  line-height: var(--title-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+/* One line that tells what applying does right now: restarts a running bypass
+   or saves the choice for the next start. */
+.gf-lead {
+  flex: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-5) 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  text-wrap: pretty;
+}
+
+.gf-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5) var(--space-1);
+}
+
+.gf-modes {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.gf-legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.gf-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+/* One mode: a radio card. The native input stays in the label (arrow keys and
+   the radio group semantics come from it) and the card paints the state. */
+.gf-mode {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--outline);
+  border-radius: var(--shape-medium);
+  background: var(--surface-container-low);
+  color: var(--on-surface);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.gf-mode[data-active='true'] {
+  border-color: var(--primary);
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+@media (hover: hover) {
+  .gf-mode:hover:not([data-active='true']) {
+    background: var(--surface-container-high);
+  }
+}
+
+.gf-mode:active:not([data-active='true']) {
+  background: var(--surface-container-highest);
+}
+
+.gf-mode:has(.gf-mode-input:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.gf-mode-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gf-radio {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 2px solid var(--outline);
+  border-radius: var(--shape-full);
+  transition: border-color var(--motion-fast) var(--ease-standard);
+}
+
+.gf-mode[data-active='true'] .gf-radio {
+  border-color: var(--primary);
+}
+
+.gf-radio::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--shape-full);
+  background: var(--primary);
+  transform: scale(0);
+  transition: transform var(--motion-fast) var(--ease-standard);
+}
+
+.gf-mode[data-active='true'] .gf-radio::after {
+  transform: scale(1);
+}
+
+.gf-mode-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.gf-ranges {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gf-range-hint {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.gf-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.gf-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.gf-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gf-field-label {
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+/* «используется» / «не используется»: a filled primary dot for a protocol the
+   chosen mode bypasses, a hollow muted one for the list kept for later. */
+.gf-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.gf-usage::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: 1.5px solid currentColor;
+  border-radius: var(--shape-full);
+}
+
+.gf-usage[data-active='true'] {
+  color: var(--primary);
+}
+
+.gf-usage[data-active='true']::before {
+  background: currentColor;
+  border-color: currentColor;
+}
+
+/* Port lists: mono, so digits, commas and hyphens line up while typing. */
+.gf-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--outline);
+  border-radius: var(--shape-medium);
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  font-family: var(--mono);
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+  transition: border-color var(--motion-fast) var(--ease-standard);
+}
+
+.gf-input::placeholder {
+  color: var(--on-surface-muted);
+}
+
+.gf-input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+  border-color: var(--primary);
+}
+
+.gf-input[aria-invalid='true'] {
+  border-color: var(--danger-text);
+}
+
+.gf-input[aria-invalid='true']:focus-visible {
+  outline-color: var(--danger-text);
+}
+
+.gf-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--danger-text);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.gf-error .icon,
+.gf-failure .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.gf-footer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-5) var(--space-4);
+}
+
+/* A refused apply (e.g. a strategy probe is running): one human phrase above
+   the actions, the draft stays as typed. */
+.gf-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--shape-medium);
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+/* A probe-busy refusal inside the dialog: the same inline line, but a wait
+   and not a failure — muted ink on a quiet tonal chip, no icon, role="status"
+   in the component; real errors keep the red banner above. */
+.gf-failure.gf-failure-quiet {
+  background: var(--surface-container);
+  color: var(--on-surface-muted);
+}
+
+.gf-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* The save is in flight: the button reads «Применяем…» and stays disabled. */
+.gf-apply[aria-busy='true'] {
+  cursor: progress;
+}
+
+@media (max-width: 420px) {
+  .settings-action {
+    padding: 0 var(--space-2);
+    margin-right: calc(var(--space-2) * -1);
+  }
+
+  .gf-head {
+    padding: var(--space-4) var(--space-4) 0;
+  }
+
+  .gf-lead {
+    padding: var(--space-1) var(--space-4) 0;
+  }
+
+  .gf-body {
+    padding: var(--space-2) var(--space-4) var(--space-1);
+  }
+
+  .gf-footer {
+    padding: var(--space-1) var(--space-4) var(--space-4);
+  }
+}
+
+/* Reduced motion: the dialog appears at once and every state (card fill, radio
+   dot, border, focus) changes without a transition. */
+@media (prefers-reduced-motion: reduce) {
+  .game-filter-dialog,
+  .game-filter-dialog * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* ── Scrollbars ──
    One quiet scrollbar for every surface of the app that actually scrolls:
    the screen column (.screen: long settings, narrow or short windows), the
    strategy list, the journal field inside the dialog (.log, also carrying
    .log-dialog-log), the setup log sheet, the uninstall question when a short
-   window makes it scroll, and the removal screen when it falls back to an
-   inner scroll. No other element in the app scrolls, so inputs and selects
-   keep their own internals.
+   window makes it scroll, the body of the Game Filter dialog (.gf-body) when
+   a short window cannot show the whole form, and the removal screen when it
+   falls back to an inner scroll. No other element in the app scrolls, so
+   inputs and selects keep their own internals.
 
    The palette is the theme's muted ink, not the accent: the gutter is 10px
    with a transparent track, corner and arrow buttons, and a 6px pill made by
@@ -2194,6 +3323,8 @@ a:hover {
   .log,
   .log-sheet-body,
   .uninstall-dialog,
+  .probe-results-body,
+  .gf-body,
   .remove-screen {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -2205,6 +3336,8 @@ a:hover {
 .log::-webkit-scrollbar,
 .log-sheet-body::-webkit-scrollbar,
 .uninstall-dialog::-webkit-scrollbar,
+.probe-results-body::-webkit-scrollbar,
+.gf-body::-webkit-scrollbar,
 .remove-screen::-webkit-scrollbar {
   width: var(--scrollbar-size);
   height: var(--scrollbar-size);
@@ -2216,6 +3349,8 @@ a:hover {
 .log::-webkit-scrollbar-track,
 .log-sheet-body::-webkit-scrollbar-track,
 .uninstall-dialog::-webkit-scrollbar-track,
+.probe-results-body::-webkit-scrollbar-track,
+.gf-body::-webkit-scrollbar-track,
 .remove-screen::-webkit-scrollbar-track {
   background: transparent;
 }
@@ -2225,6 +3360,8 @@ a:hover {
 .log::-webkit-scrollbar-thumb,
 .log-sheet-body::-webkit-scrollbar-thumb,
 .uninstall-dialog::-webkit-scrollbar-thumb,
+.probe-results-body::-webkit-scrollbar-thumb,
+.gf-body::-webkit-scrollbar-thumb,
 .remove-screen::-webkit-scrollbar-thumb {
   border: var(--scrollbar-inset) solid transparent;
   border-radius: var(--shape-full);
@@ -2237,6 +3374,8 @@ a:hover {
 .log::-webkit-scrollbar-thumb:hover,
 .log-sheet-body::-webkit-scrollbar-thumb:hover,
 .uninstall-dialog::-webkit-scrollbar-thumb:hover,
+.probe-results-body::-webkit-scrollbar-thumb:hover,
+.gf-body::-webkit-scrollbar-thumb:hover,
 .remove-screen::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
@@ -2246,6 +3385,8 @@ a:hover {
 .log::-webkit-scrollbar-thumb:active,
 .log-sheet-body::-webkit-scrollbar-thumb:active,
 .uninstall-dialog::-webkit-scrollbar-thumb:active,
+.probe-results-body::-webkit-scrollbar-thumb:active,
+.gf-body::-webkit-scrollbar-thumb:active,
 .remove-screen::-webkit-scrollbar-thumb:active {
   background-color: var(--scrollbar-thumb-active);
 }
@@ -2255,6 +3396,8 @@ a:hover {
 .log::-webkit-scrollbar-button,
 .log-sheet-body::-webkit-scrollbar-button,
 .uninstall-dialog::-webkit-scrollbar-button,
+.probe-results-body::-webkit-scrollbar-button,
+.gf-body::-webkit-scrollbar-button,
 .remove-screen::-webkit-scrollbar-button {
   display: none;
   width: 0;
@@ -2266,6 +3409,30 @@ a:hover {
 .log::-webkit-scrollbar-corner,
 .log-sheet-body::-webkit-scrollbar-corner,
 .uninstall-dialog::-webkit-scrollbar-corner,
+.probe-results-body::-webkit-scrollbar-corner,
+.gf-body::-webkit-scrollbar-corner,
 .remove-screen::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+@media (max-width: 420px) {
+  .settings-screen {
+    gap: var(--space-3);
+  }
+
+  .settings-screen > .card {
+    padding: var(--space-4);
+  }
+
+  .settings-screen .settings-row {
+    padding: 6px 0 10px;
+  }
+
+  .settings-screen .settings-row:first-child {
+    padding-top: 4px;
+  }
+
+  .settings-screen .settings-row:last-child {
+    padding-bottom: 4px;
+  }
 }

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/maeneko/senboost/internal/contract"
 	"github.com/maeneko/senboost/internal/strategies"
 )
 
@@ -35,7 +36,8 @@ type Winws2 struct {
 	logs     []string
 	lastLog  string
 
-	assetsDir string
+	assetsDir  string
+	gameFilter contract.GameFilterSettings
 
 	cmd      *exec.Cmd
 	job      windows.Handle
@@ -46,8 +48,9 @@ type Winws2 struct {
 // NewWinws2 creates a winws2 engine in the off state.
 func NewWinws2(cfg Config) *Winws2 {
 	w := &Winws2{
-		status:    Status{State: StateOff, Backend: "winws2"},
-		assetsDir: cfg.AssetsDir,
+		status:     Status{State: StateOff, Backend: "winws2"},
+		assetsDir:  cfg.AssetsDir,
+		gameFilter: contract.DefaultGameFilterSettings(),
 	}
 	if cfg.Observer != nil {
 		w.observer = cfg.Observer
@@ -94,12 +97,16 @@ func (w *Winws2) Start(ctx context.Context, strategyID string) error {
 		return err
 	}
 
-	args, err := buildWinws2Args(strategy, winws2Options(w.assetsDir, binDir))
+	w.mu.Lock()
+	gameFilter := w.gameFilter
+	w.mu.Unlock()
+
+	args, err := buildWinws2Args(strategy, winws2Options(w.assetsDir, binDir, gameFilter))
 	if err != nil {
 		w.startFailed(err)
 		return err
 	}
-	if senAWGProcessRunning() {
+	if senAWGTunnelRunning() {
 		w.startFailed(ErrSenAWGRunning)
 		return ErrSenAWGRunning
 	}
@@ -235,6 +242,35 @@ func (w *Winws2) SetStrategy(strategyID string) error {
 
 	if restart {
 		return w.Start(context.Background(), strategyID)
+	}
+	return nil
+}
+
+// SetGameFilter stores Flowseal's Game Filter settings and restarts a running
+// engine on its current strategy so the new port ranges apply immediately. On
+// a restart failure the settings are rolled back to the exact previous value.
+func (w *Winws2) SetGameFilter(settings contract.GameFilterSettings) error {
+	w.mu.Lock()
+	if w.status.State == StateStarting || w.status.State == StateStopping {
+		w.mu.Unlock()
+		return ErrBusy
+	}
+	prev := w.gameFilter
+	w.gameFilter = settings
+	restart := w.status.State == StateOn
+	strategyID := w.status.StrategyID
+	w.emitLogLocked(gameFilterLogLine(settings))
+	w.emitStateLocked()
+	w.mu.Unlock()
+
+	if !restart {
+		return nil
+	}
+	if err := w.Start(context.Background(), strategyID); err != nil {
+		w.mu.Lock()
+		w.gameFilter = prev
+		w.mu.Unlock()
+		return err
 	}
 	return nil
 }

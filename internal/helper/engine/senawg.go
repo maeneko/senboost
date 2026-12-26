@@ -6,12 +6,13 @@ import (
 	"github.com/maeneko/senboost/internal/senawg"
 )
 
-// ErrSenAWGRunning blocks the engine when another DPI bypass (SenAWG) is
-// already running: two WinDivert/nftables engines would fight over traffic.
-// The text is shown as-is in the engine error notice.
+// ErrSenAWGRunning blocks the engine when SenAWG's VPN tunnel is active:
+// two WinDivert/nftables engines would fight over traffic. The SenAWG window
+// itself may stay open with the VPN off. The text is shown as-is in the
+// engine error notice.
 var ErrSenAWGRunning = errors.New("Сначала выключите SenAWG!")
 
-// senAWGProcessRunning reports whether a SenAWG process is currently alive.
-func senAWGProcessRunning() bool {
+// senAWGTunnelRunning reports whether a SenAWG VPN tunnel is currently active.
+func senAWGTunnelRunning() bool {
 	return senawg.Running()
 }

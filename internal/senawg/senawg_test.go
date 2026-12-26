@@ -2,37 +2,70 @@ package senawg
 
 import "testing"
 
-func TestIsProcessName(t *testing.T) {
+func TestIsTunnelDaemon(t *testing.T) {
 	matches := []string{
-		"SenAWG",
-		"senawg",
-		"SenAWG.exe",
-		"senawg.EXE",
-		`C:\Program Files\SenAWG\SenAWG.exe`,
-		"/Applications/SenAWG.app/Contents/MacOS/SenAWG",
-		"SenAWG Helper.exe",
-		"senawg-helper",
-		"senawg_updater.exe",
-		`"SenAWG.exe"`,
+		"amneziawg-go",
+		"AmneziaWG-Go",
+		"/Library/PrivilegedHelperTools/ru.senawg.helper/amneziawg-go",
+		"/usr/local/bin/amneziawg-go",
+		"/opt/homebrew/bin/amneziawg-go -f utun",
+		`"/Library/PrivilegedHelperTools/ru.senawg.helper/amneziawg-go"`,
+		"  /usr/local/bin/amneziawg-go  ",
 	}
-	for _, name := range matches {
-		if !isProcessName(name) {
-			t.Fatalf("isProcessName(%q) = false, want true", name)
+	for _, comm := range matches {
+		if !isTunnelDaemon(comm) {
+			t.Fatalf("isTunnelDaemon(%q) = false, want true", comm)
 		}
 	}
 	nonMatches := []string{
 		"",
+		"SenAWG",
+		"senawg",
+		"/Applications/SenAWG.app/Contents/MacOS/SenAWG",
+		`C:\Program Files\SenAWG\SenAWG.exe`,
+		"SenAWG Helper.exe",
+		"senawg-helper",
+		"awg-helper",
+		"/Library/PrivilegedHelperTools/ru.senawg.helper/awg-helper",
+		"amneziawg-go-helper",
+		"my-amneziawg-go",
+		"amneziawg",
 		"SenBoost.exe",
 		"senboost-helper.exe",
-		"senawgish.exe",
-		"my-senawg.exe",
 		"electron.exe",
 		"explorer.exe",
 	}
-	for _, name := range nonMatches {
-		if isProcessName(name) {
-			t.Fatalf("isProcessName(%q) = true, want false", name)
+	for _, comm := range nonMatches {
+		if isTunnelDaemon(comm) {
+			t.Fatalf("isTunnelDaemon(%q) = true, want false", comm)
 		}
+	}
+}
+
+func TestHasTunnelDaemon(t *testing.T) {
+	output := "launchd\n/Applications/SenAWG.app/Contents/MacOS/SenAWG\n" +
+		"/Library/PrivilegedHelperTools/ru.senawg.helper/awg-helper\n" +
+		"/Library/PrivilegedHelperTools/ru.senawg.helper/amneziawg-go\n"
+	if !hasTunnelDaemon(output) {
+		t.Fatal("hasTunnelDaemon() = false with daemon line present")
+	}
+	withoutDaemon := "launchd\n/Applications/SenAWG.app/Contents/MacOS/SenAWG\n" +
+		"/Library/PrivilegedHelperTools/ru.senawg.helper/awg-helper\n" +
+		"/Library/PrivilegedHelperTools/ru.senawg.helper/awg.sh\n"
+	if hasTunnelDaemon(withoutDaemon) {
+		t.Fatal("hasTunnelDaemon() = true with only SenAWG app/helper processes")
+	}
+}
+
+func TestTunnelIdentifiers(t *testing.T) {
+	if windowsTunnelServiceName != "AmneziaWGTunnel$SenAWG" {
+		t.Fatalf("windowsTunnelServiceName = %q", windowsTunnelServiceName)
+	}
+	if linuxTunnelInterface != "senawg0" {
+		t.Fatalf("linuxTunnelInterface = %q", linuxTunnelInterface)
+	}
+	if tunnelDaemonName != "amneziawg-go" {
+		t.Fatalf("tunnelDaemonName = %q", tunnelDaemonName)
 	}
 }
 

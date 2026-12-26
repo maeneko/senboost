@@ -5,6 +5,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/maeneko/senboost/internal/contract"
 )
 
 const fakeLogLimit = 200
@@ -13,10 +15,11 @@ const fakeLogLimit = 200
 // changes state with short delays and records log lines; it never touches the
 // network.
 type Fake struct {
-	mu       sync.Mutex
-	observer Observer
-	status   Status
-	logs     []string
+	mu         sync.Mutex
+	observer   Observer
+	status     Status
+	logs       []string
+	gameFilter contract.GameFilterSettings
 
 	// transitionDelay is configurable for tests (default 40ms).
 	transitionDelay time.Duration
@@ -27,6 +30,7 @@ type Fake struct {
 func newFake() *Fake {
 	return &Fake{
 		status:          Status{State: StateOff, Backend: "fake", EnginePID: 0},
+		gameFilter:      contract.DefaultGameFilterSettings(),
 		transitionDelay: 40 * time.Millisecond,
 	}
 }
@@ -62,7 +66,7 @@ func (f *Fake) Start(ctx context.Context, strategyID string) error {
 	if strategyID == "" {
 		return ErrNoStrategy
 	}
-	if senAWGProcessRunning() {
+	if senAWGTunnelRunning() {
 		f.fail(ErrSenAWGRunning)
 		return ErrSenAWGRunning
 	}
@@ -136,6 +140,21 @@ func (f *Fake) SetStrategy(strategyID string) error {
 	f.mu.Lock()
 	f.status.StrategyID = strategyID
 	f.emitLogLocked("strategy set to " + strategyID)
+	f.emitStateLocked()
+	f.mu.Unlock()
+	return nil
+}
+
+// SetGameFilter stores the Game Filter settings for parity with the real
+// engine. The fake has no port ranges, so it only logs and emits the new state.
+func (f *Fake) SetGameFilter(settings contract.GameFilterSettings) error {
+	f.mu.Lock()
+	if f.status.State == StateStarting || f.status.State == StateStopping {
+		f.mu.Unlock()
+		return ErrBusy
+	}
+	f.gameFilter = settings
+	f.emitLogLocked(gameFilterLogLine(settings))
 	f.emitStateLocked()
 	f.mu.Unlock()
 	return nil

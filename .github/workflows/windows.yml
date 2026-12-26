@@ -281,6 +281,9 @@ jobs:
           set -euo pipefail
           mkdir -p assets
           cp release/build/windows/nsis/SenBoost-Setup.exe assets/SenBoost-Setup.exe
+          # The in-app updater needs SHA256SUMS.txt next to the installer: it
+          # verifies the downloaded setup by the installer's basename entry.
+          cp release/build/windows/nsis/SHA256SUMS.txt assets/SHA256SUMS.txt
           # End users only need the installer: senboost.exe and
           # senboost-helper.exe are bundled inside it.
 
@@ -297,9 +300,6 @@ jobs:
             args+=(--prerelease)
           fi
           if gh release view "${tag}" >/dev/null 2>&1; then
-            # Drop the old checksum asset from releases published before the
-            # installer-only release layout.
-            gh release delete-asset "${tag}" SHA256SUMS.txt --yes >/dev/null 2>&1 || true
             gh release upload "${tag}" assets/* --clobber
           else
             gh release create "${tag}" "${args[@]}" assets/*

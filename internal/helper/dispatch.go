@@ -4,6 +4,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/maeneko/senboost/internal/helper/config"
 	"github.com/maeneko/senboost/internal/helper/engine"
 	"github.com/maeneko/senboost/internal/helper/lists"
+	"github.com/maeneko/senboost/internal/probe"
 )
 
 // Dispatch implements the helper command surface.
@@ -19,6 +21,9 @@ type Dispatch struct {
 	Config  *config.Store
 	Lists   *lists.Store
 	Version string
+	// Probe runs the auto-strategy probe over the catalog; tests may replace
+	// it with a runner on fake strategies.
+	Probe *ProbeRunner
 	// Shutdown stops the helper process after the shutdown response is sent.
 	Shutdown func()
 
@@ -27,8 +32,8 @@ type Dispatch struct {
 	nextSub int
 }
 
-// NewDispatch wires the fake engine to its stores and starts forwarding
-// engine notifications to subscribers.
+// NewDispatch wires the engine to its stores, starts forwarding engine
+// notifications to subscribers and prepares the auto-strategy probe runner.
 func NewDispatch(eng engine.Engine, cfg *config.Store, store *lists.Store, version string) *Dispatch {
 	d := &Dispatch{
 		Engine:  eng,
@@ -37,8 +42,36 @@ func NewDispatch(eng engine.Engine, cfg *config.Store, store *lists.Store, versi
 		Version: version,
 		subs:    make(map[int]chan contract.Push),
 	}
+	d.Probe = d.NewProbeRunner(ProbeConfig{
+		Suite: probe.DefaultSuite(probe.DefaultConfig()),
+	})
 	eng.SetObserver(d)
 	return d
+}
+
+// NewProbeRunner builds a probe runner wired to this dispatch's engine,
+// config store and event stream. Unset Engine, Config and Broadcast fields
+// fall back to the dispatch's own; tests inject a fake suite and strategy
+// list this way.
+func (d *Dispatch) NewProbeRunner(cfg ProbeConfig) *ProbeRunner {
+	if cfg.Engine == nil {
+		cfg.Engine = d.Engine
+	}
+	if cfg.Config == nil {
+		cfg.Config = d.Config
+	}
+	if cfg.Broadcast == nil {
+		cfg.Broadcast = d.broadcastProbe
+	}
+	return NewProbeRunner(cfg)
+}
+
+// SetProbe replaces the probe runner (tests and future injected suites).
+func (d *Dispatch) SetProbe(r *ProbeRunner) { d.Probe = r }
+
+// broadcastProbe fans a probe snapshot out as probe:state.
+func (d *Dispatch) broadcastProbe(state contract.ProbeState) {
+	d.broadcast(contract.Push{OK: true, Event: contract.EventProbeState, Probe: &state})
 }
 
 // Subscribe registers a watch stream. The returned channel receives pushes;
@@ -80,9 +113,32 @@ func (d *Dispatch) broadcast(push contract.Push) {
 	}
 }
 
+// probeBusy reports whether cmd would interfere with a running probe.
+func (d *Dispatch) probeBusy(cmd string) bool {
+	switch cmd {
+	case contract.CmdUp, contract.CmdDown, contract.CmdSetStrategy, contract.CmdGameFilterSet:
+		return d.Probe != nil && d.Probe.Running()
+	}
+	return false
+}
+
+// probeErrorResponse keeps the protocol error code and message of the runner.
+func probeErrorResponse(seq int64, err error) contract.Response {
+	var pe *contract.Error
+	if errors.As(err, &pe) {
+		return contract.NewError(pe.Code, "%s", pe.Message).Response(seq)
+	}
+	return contract.NewError(contract.ErrorCodeOf(err), "%s", err.Error()).Response(seq)
+}
+
 // Handle executes one request. watch is acked by the server, which then
 // consumes the subscription channel.
 func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Response {
+	if d.probeBusy(req.Cmd) {
+		// Starting, stopping or switching the engine mid-probe would corrupt
+		// the run; the probe owns the engine until it finishes or is cancelled.
+		return contract.NewError(contract.CodeBusy, "Идёт подбор стратегии — дождитесь окончания").Response(req.Seq)
+	}
 	switch req.Cmd {
 	case contract.CmdHello:
 		if req.Protocol != 0 && req.Protocol != contract.ProtocolVersion {
@@ -137,6 +193,30 @@ func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Re
 		d.broadcast(contract.Push{OK: true, Event: contract.EventEngineState, Status: status})
 		return contract.Response{Seq: req.Seq, OK: true, Status: status}
 
+	case contract.CmdGameFilterSet:
+		if req.GameFilter == nil {
+			return contract.NewError(contract.CodeBadRequest, "не переданы настройки Game Filter").Response(req.Seq)
+		}
+		settings, err := req.GameFilter.Validate()
+		if err != nil {
+			return probeErrorResponse(req.Seq, err)
+		}
+		// Apply to the engine first: if the engine refuses (busy, restart
+		// failure), the saved config must stay untouched.
+		prev := d.Config.Get().GameFilter
+		if err := d.Engine.SetGameFilter(settings); err != nil {
+			return contract.NewError(contract.ErrorCodeOf(err), "%s", err.Error()).Response(req.Seq)
+		}
+		if err := d.Config.SetGameFilter(settings); err != nil {
+			// Roll the runtime back to the exact previous settings so engine
+			// and config agree again.
+			_ = d.Engine.SetGameFilter(prev)
+			return contract.NewError(contract.CodeEngineFailed, "persist gameFilter: %s", err.Error()).Response(req.Seq)
+		}
+		status := d.status()
+		d.broadcast(contract.Push{OK: true, Event: contract.EventEngineState, Status: status})
+		return contract.Response{Seq: req.Seq, OK: true, Status: status}
+
 	case contract.CmdListsGet:
 		all, err := d.Lists.List()
 		if err != nil {
@@ -157,6 +237,33 @@ func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Re
 		}
 		d.broadcast(contract.Push{OK: true, Event: contract.EventListsChanged, Lists: all})
 		return contract.Response{Seq: req.Seq, OK: true, Lists: all}
+
+	case contract.CmdProbeState:
+		if d.Probe == nil {
+			return contract.NewError(contract.CodeEngineFailed, "strategy probe is not available").Response(req.Seq)
+		}
+		st := d.Probe.State()
+		return contract.Response{Seq: req.Seq, OK: true, Probe: &st}
+
+	case contract.CmdProbeStart:
+		if d.Probe == nil {
+			return contract.NewError(contract.CodeEngineFailed, "strategy probe is not available").Response(req.Seq)
+		}
+		st, err := d.Probe.Start()
+		if err != nil {
+			return probeErrorResponse(req.Seq, err)
+		}
+		return contract.Response{Seq: req.Seq, OK: true, Probe: &st}
+
+	case contract.CmdProbeCancel:
+		if d.Probe == nil {
+			return contract.NewError(contract.CodeEngineFailed, "strategy probe is not available").Response(req.Seq)
+		}
+		st, err := d.Probe.Cancel()
+		if err != nil {
+			return probeErrorResponse(req.Seq, err)
+		}
+		return contract.Response{Seq: req.Seq, OK: true, Probe: &st}
 
 	case contract.CmdWatch:
 		return contract.Response{Seq: req.Seq, OK: true, Status: d.status()}
@@ -187,6 +294,7 @@ func (d *Dispatch) toContract(status engine.Status) contract.EngineStatus {
 		StartedAt:  status.StartedAt,
 		Error:      status.Error,
 		AutoStart:  cfg.AutoStart,
+		GameFilter: cfg.GameFilter,
 		EnginePID:  status.EnginePID,
 	}
 }

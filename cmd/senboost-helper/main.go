@@ -128,6 +128,10 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("open lists: %w", err)
 	}
+	// Apply the saved Game Filter settings before the dispatch is wired, so
+	// the first engine start (manual, autostart or probe) expands the saved
+	// mode and port ranges.
+	_ = eng.SetGameFilter(cfg.Get().GameFilter)
 	dispatch := helper.NewDispatch(eng, cfg, store, contract.HelperVersion)
 
 	addr := *socket

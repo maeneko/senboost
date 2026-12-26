@@ -27,12 +27,47 @@ export const POWER_LABEL: Record<EngineState, string> = {
   error: 'Включить обход заново',
 }
 
+/* Wails prefixes a contract error with its code: «BUSY: Идёт подбор стратегии —
+   дождитесь окончания». The code belongs in the journal, not on screen, so the
+   leading ALL_CAPS token and its separator are dropped wherever a message is
+   prepared for people. Only ALL_CAPS followed by «: » qualifies: «SenAWG: …»,
+   «https://…», «Q&A: …» and ordinary Russian phrases pass through untouched. */
+const CODE_PREFIX = /^[A-Z][A-Z0-9_]*:\s+/
+
+export function stripErrorCode(raw: string): string {
+  return raw.replace(CODE_PREFIX, '')
+}
+
 export function errorText(error: unknown): string {
-  if (typeof error === 'string') return error
+  if (typeof error === 'string') return stripErrorCode(error)
   if (error && typeof error === 'object' && 'message' in error) {
-    return String((error as { message: unknown }).message)
+    return stripErrorCode(String((error as { message: unknown }).message))
   }
   return 'Не удалось выполнить запрос к helper'
+}
+
+/* The helper's answer when another operation — a running strategy probe —
+   owns the engine. It is a «wait», not a failure: the screens show it as a
+   quiet transient hint instead of the red notice. */
+export const PROBE_BUSY_PHRASE = 'Идёт подбор стратегии — дождитесь окончания'
+
+function busyMessage(raw: string): boolean {
+  const trimmed = raw.trim()
+  /* The BUSY code itself, with or without the prefix Wails adds. */
+  if (/^BUSY:\s/.test(trimmed)) return true
+  return stripErrorCode(trimmed) === PROBE_BUSY_PHRASE
+}
+
+/** True for the probe-busy refusal: `BUSY: <phrase>`, the bare phrase, or an
+    error object carrying `code: 'BUSY'`. */
+export function isProbeBusy(error: unknown): boolean {
+  if (typeof error === 'string') return busyMessage(error)
+  if (error && typeof error === 'object') {
+    const { code, message } = error as { code?: unknown; message?: unknown }
+    if (typeof code === 'string' && code.trim().toUpperCase() === 'BUSY') return true
+    if (typeof message === 'string') return busyMessage(message)
+  }
+  return false
 }
 
 /* Anything that smells like transport detail — a dial error, a socket path, a
@@ -44,7 +79,7 @@ const TECHNICAL = /dial |connection refused|connect:|socket|\.sock|unix|rpc erro
  * technical text is replaced with the caller's phrase and logged instead.
  */
 export function humanError(raw: string | undefined, fallback: string): string {
-  const text = (raw ?? '').trim()
+  const text = stripErrorCode((raw ?? '').trim())
   if (!text) return ''
   if (TECHNICAL.test(text)) {
     console.warn('[senboost] technical error (log only):', text)

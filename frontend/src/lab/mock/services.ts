@@ -10,15 +10,23 @@
 import type {
   Diagnostics,
   EngineStatus,
+  GameFilterSettings,
   LinkState,
   List,
+  ProbeCheckResult,
+  ProbeClass,
+  ProbeState,
+  ProbeStrategyResult,
   SetupModeInfo,
   SetupProgress,
   StrategyInfo,
   UninstallInfo,
+  UpdateState,
 } from '../../types'
+import { checkPortRange, normalizeRange } from '../../lib/game-filter'
 import { STRATEGIES } from '../fixtures'
 import { installLabBridge, publishSnapshot, type LabController } from '../bridge'
+import type { LabProbeCommand, LabUpdateCommand } from '../protocol'
 import { Events } from './runtime'
 
 const ENGINE_HUMAN_ERROR = 'Обход не запустился: движок завершился с ошибкой.'
@@ -44,6 +52,75 @@ interface LabState {
   uninstallFail: boolean
   installed: boolean
   senawgRunning: boolean
+  update: UpdateState
+  probe: ProbeState
+}
+
+type UpdateScenario = 'uptodate' | 'available' | 'nobuild' | 'error'
+
+const UPDATE_CURRENT = '1.1.0'
+const UPDATE_NEXT = '1.2.0'
+const UPDATE_ASSET = 'SenBoost-Setup.exe'
+const UPDATE_ASSET_SIZE = 5_870_000
+const UPDATE_RELEASE_URL = 'https://github.com/maeneko/senboost/releases/tag/v1.2.0'
+/* The helper's answer while a strategy probe owns the engine, with the code
+   prefix Wails adds; the real app strips it before showing anything. */
+const PROBE_BUSY_LAB = 'BUSY: Идёт подбор стратегии — дождитесь окончания'
+/* Lab only: one-shot flag handed to the real setup screen (screens/setup.tsx
+   reads and clears it on mount) so the maintenance panel starts the update
+   install by itself, the way the real SenBoost-Setup window does. */
+const LAB_AUTO_UPDATE_KEY = 'senboost-lab-auto-update'
+
+/* Version the mock app reports (AppService.Version and update.current).
+   Starts at 1.1.0; when the lab's setup install of an update finishes it
+   becomes 1.2.0, and every lab «Состояние обновления» scenario button resets
+   it to 1.1.0. */
+let appVersion = UPDATE_CURRENT
+
+/* Packages of the mock updater: Check maps the scenario to a result, the
+   fake download walks percent up to ready and installing. */
+function buildUpdateState(scenario: UpdateScenario): UpdateState {
+  const base: UpdateState = {
+    status: 'uptodate',
+    current: appVersion,
+    checkedAt: new Date().toISOString(),
+    percent: 0,
+    canInstall: false,
+  }
+  switch (scenario) {
+    case 'available':
+      return {
+        ...base,
+        status: 'available',
+        latest: UPDATE_NEXT,
+        releaseUrl: UPDATE_RELEASE_URL,
+        publishedAt: '2026-12-20T10:00:00Z',
+        assetName: UPDATE_ASSET,
+        assetSize: UPDATE_ASSET_SIZE,
+        canInstall: true,
+      }
+    case 'nobuild':
+      return {
+        ...base,
+        status: 'available',
+        latest: UPDATE_NEXT,
+        releaseUrl: UPDATE_RELEASE_URL,
+        publishedAt: '2026-12-20T10:00:00Z',
+        canInstall: false,
+        code: 'UPDATE_NO_ASSET',
+        message: 'Сборки для этой системы нет.',
+      }
+    case 'error':
+      return {
+        ...base,
+        status: 'error',
+        code: 'UPDATE_NETWORK',
+        message: 'Нет связи. Проверьте интернет.',
+      }
+    case 'uptodate':
+    default:
+      return base
+  }
 }
 
 const INSTALLED_KEY = 'senboost-lab-installed'
@@ -74,18 +151,129 @@ function rememberInstalled(installed: boolean): void {
   }
 }
 
+/* ── Auto strategy probe mock ──
+   Mirrors ProbeService: Start walks all 24 strategies on a beat, Cancel stops
+   the run and leaves the strategy as it was, and a finished run applies the
+   best strategy through the same engine state the real service emits. Inside
+   one strategy the six checks finish one by one (checkCompleted/checkTotal of
+   the current strategy), then the overall completed/total advances. The lab
+   panel can also plant any snapshot (idle, running, running-checks, done-all,
+   done-partial, cancelled, error) without playing the whole run. */
+
+/* Same six checks and labels as internal/probe (Label* constants). */
+const PROBE_CHECKS: Array<{ id: string; cls: ProbeClass; label: string }> = [
+  { id: 'tls-youtube', cls: 'tls', label: 'TLS · YouTube' },
+  { id: 'tls-discord', cls: 'tls', label: 'TLS · Discord' },
+  { id: 'tls-cloudflare', cls: 'tls', label: 'TLS · Cloudflare' },
+  { id: 'http-discord', cls: 'http', label: 'HTTP · Discord' },
+  { id: 'quic-youtube', cls: 'quic', label: 'QUIC · YouTube' },
+  { id: 'stun', cls: 'stun', label: 'STUN · Discord Voice' },
+]
+const PROBE_BEST_ID = 'fake-tls-auto-alt2'
+/* Three strategies pass all six checks in a full run: ALT (the default
+   selection, so the list top shows a green mark right away and during a live
+   run), and the neighbouring FAKE TLS AUTO ALT / FAKE TLS AUTO ALT2. ALT2 has
+   the lowest average latency, so it is still the one applied. */
+const PROBE_PASS_IDS = new Set(['alt', 'fake-tls-auto-alt', PROBE_BEST_ID])
+const PROBE_TOTAL = STRATEGIES.length
+/* How many strategies are already done when the panel plants a running or
+   cancelled snapshot; the current one is the next in catalog order (ALT5). */
+const PROBE_RUNNING_DONE = 9
+/* Planted «running-checks»: three strategies done, ALT12 on its fifth of six
+   checks. */
+const PROBE_RUNNING_CHECKS_DONE = 3
+const PROBE_RUNNING_CHECKS_AT = 5
+/* One check finishes per beat; 24 strategies x 6 checks take about 5 s. */
+const PROBE_CHECK_TOTAL = PROBE_CHECKS.length
+const PROBE_TICK_MS = 30
+
+/* Deterministic per-strategy verdicts. With allowPerfect, the three
+   PROBE_PASS_IDS strategies pass all six checks (the best one fastest) and
+   every other strategy misses one. Without it every strategy misses two
+   (FAKE TLS AUTO also skips one), so nobody passes all checks. */
+function probeChecksFor(index: number, allowPerfect: boolean): ProbeCheckResult[] {
+  const id = STRATEGIES[index]?.id ?? ''
+  const perfect = allowPerfect && PROBE_PASS_IDS.has(id)
+  const failures = new Set<number>(
+    id === PROBE_BEST_ID ? [0, 2] : [index % PROBE_CHECKS.length, (index + 2) % PROBE_CHECKS.length],
+  )
+  return PROBE_CHECKS.map((check, i) => {
+    const base = { id: check.id, class: check.cls, label: check.label }
+    if (perfect) {
+      const latency =
+        id === PROBE_BEST_ID ? 45 + i * 6 : id === 'fake-tls-auto-alt' ? 90 + i * 10 : 130 + i * 12
+      return { ...base, ok: true, latencyMs: latency }
+    }
+    if (!allowPerfect && id === 'fake-tls-auto' && i === PROBE_CHECKS.length - 1) {
+      return { ...base, ok: false, skipped: true }
+    }
+    if (allowPerfect) {
+      if (i === index % PROBE_CHECKS.length) return { ...base, ok: false, detail: 'нет ответа' }
+      return { ...base, ok: true, latencyMs: 70 + ((index * 29 + i * 41) % 170) }
+    }
+    if (failures.has(i)) return { ...base, ok: false, detail: 'нет ответа' }
+    return { ...base, ok: true, latencyMs: 70 + ((index * 29 + i * 41) % 170) }
+  })
+}
+
+function probeResultFor(index: number, allowPerfect = true): ProbeStrategyResult {
+  const item = STRATEGIES[index]
+  const checks = probeChecksFor(index, allowPerfect)
+  return {
+    strategyId: item.id,
+    name: item.name,
+    started: true,
+    score: checks.filter((check) => check.ok && !check.skipped).length,
+    total: checks.length,
+    checks,
+  }
+}
+
+/* Same order as the Go runner: highest score, then lower average latency of
+   the passed checks, then catalog order. */
+function probeAvgLatency(result: ProbeStrategyResult): number {
+  const passed = result.checks.filter((check) => check.ok && !check.skipped && (check.latencyMs ?? 0) > 0)
+  if (passed.length === 0) return Number.POSITIVE_INFINITY
+  return passed.reduce((sum, check) => sum + (check.latencyMs ?? 0), 0) / passed.length
+}
+
+function pickBest(results: ProbeStrategyResult[]): ProbeStrategyResult | undefined {
+  let best: ProbeStrategyResult | undefined
+  let bestAvg = 0
+  for (const item of results) {
+    if (!item.started) continue
+    const avg = probeAvgLatency(item)
+    if (!best || item.score > best.score || (item.score === best.score && avg < bestAvg)) {
+      best = item
+      bestAvg = avg
+    }
+  }
+  return best
+}
+
+function probeCopy(): ProbeState {
+  return {
+    ...state.probe,
+    results: (state.probe.results ?? []).map((item) => ({
+      ...item,
+      checks: (item.checks ?? []).map((check) => ({ ...check })),
+    })),
+  }
+}
+
 const state: LabState = {
   engine: {
     state: 'off',
     backend: 'winws2',
     strategyId: STRATEGIES[0]?.id ?? 'alt',
     autoStart: false,
+    gameFilter: { mode: 'off', tcpRange: '1024-65535', udpRange: '1024-65535' },
     enginePid: 0,
   },
   link: {
     connected: true,
     addr: SOCKET,
-    helperVersion: '1.0.0',
+    helperVersion: '1.1.0',
     helperPid: 4210,
   },
   logs: [
@@ -98,12 +286,41 @@ const state: LabState = {
   uninstallFail: false,
   installed: initialInstalled(),
   senawgRunning: false,
+  update: {
+    status: 'uptodate',
+    current: UPDATE_CURRENT,
+    checkedAt: new Date().toISOString(),
+    percent: 0,
+    canInstall: false,
+  },
+  probe: {
+    status: 'idle',
+    completed: 0,
+    total: PROBE_TOTAL,
+    checkCompleted: 0,
+    checkTotal: 0,
+    results: [],
+  },
 }
 
 let startTimer: ReturnType<typeof setTimeout> | null = null
 let stopTimer: ReturnType<typeof setTimeout> | null = null
 let installing = false
 let uninstalling = false
+let updateScenario: UpdateScenario = 'uptodate'
+let updateProgressTimer: ReturnType<typeof setInterval> | null = null
+let updateReadyTimer: ReturnType<typeof setTimeout> | null = null
+let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
+interface ProbeRun {
+  index: number
+  /* Checks finished for the strategy at `index`, 0..PROBE_CHECK_TOTAL. */
+  checkDone: number
+  results: ProbeStrategyResult[]
+  wasRunning: boolean
+  previousStrategyId: string
+}
+let probeTimer: ReturnType<typeof setInterval> | null = null
+let probeRun: ProbeRun | null = null
 /* `?lab=1&uninstallFail=1` fails the first removal attempt once, so the error
    path and a successful «Повторить» can be checked without the setup page. */
 let uninstallFailOnce =
@@ -116,8 +333,10 @@ function cancelTransition(): void {
   stopTimer = null
 }
 
+/* The Game Filter object is returned by reference to the caller's snapshot;
+   copy it too so a late edit of a returned status never reaches the mock. */
 function statusCopy(): EngineStatus {
-  return { ...state.engine }
+  return { ...state.engine, gameFilter: { ...state.engine.gameFilter } }
 }
 
 function linkCopy(): LinkState {
@@ -133,6 +352,511 @@ function pushLog(line: string): void {
   state.logs.push(entry)
   if (state.logs.length > 200) state.logs.splice(0, state.logs.length - 200)
   void Events.Emit('engine:log', { lines: [entry] })
+}
+
+function updateCopy(): UpdateState {
+  return { ...state.update }
+}
+
+function emitUpdate(): void {
+  void Events.Emit('update:state', updateCopy())
+  publishSnapshot()
+}
+
+function stopUpdateTimers(): void {
+  if (updateProgressTimer !== null) {
+    clearInterval(updateProgressTimer)
+    updateProgressTimer = null
+  }
+  if (updateReadyTimer !== null) {
+    clearTimeout(updateReadyTimer)
+    updateReadyTimer = null
+  }
+  if (updateCheckTimer !== null) {
+    clearTimeout(updateCheckTimer)
+    updateCheckTimer = null
+  }
+}
+
+function clearLabAutoUpdate(): void {
+  try {
+    window.sessionStorage.removeItem(LAB_AUTO_UPDATE_KEY)
+  } catch {
+    /* Storage unavailable: nothing was stored. */
+  }
+}
+
+/* Lab only: «installing» does not stop at the version card. The mock does
+   what the real backend does when the installer is launched — it hands the
+   window over to the real setup screen (`app:open-setup` → Root swaps to
+   /setup.html?mode=home&lab=1 in place) — and leaves a one-shot flag so
+   SetupScreen starts its normal update install right away instead of waiting
+   on the maintenance panel. The real progress deck runs as usual
+   («Обновление SenBoost», steps, bar, «Открываем SenBoost…»); when its mock
+   Install finishes (see SetupService.Install below) the app version becomes
+   1.2.0 and the update snapshot turns «uptodate», and EnterApp returns the
+   window to /?lab=1 where the freshly mounted app reads 1.2.0 / uptodate. */
+function openLabSetupUpdate(): void {
+  try {
+    window.sessionStorage.setItem(LAB_AUTO_UPDATE_KEY, '1')
+  } catch {
+    /* Storage unavailable: the setup screen still opens, just on its
+       maintenance panel without the automatic start. */
+  }
+  void Events.Emit('app:open-setup')
+}
+
+/* The setup install of an update has just finished: the new version becomes
+   the current one, the update state turns «uptodate» for it (fresh checkedAt,
+   percent 0, no latest/release fields) and the next check answers the same.
+   The app is unmounted while the setup screen is up; on return it reads both
+   through AppService.Version() and UpdateService.State(). */
+function completeUpdateInstall(version: string): void {
+  appVersion = version
+  updateScenario = 'uptodate'
+  state.update = buildUpdateState('uptodate')
+  pushLog(`обновление установлено, приложение перезапущено (lab) · версия ${version}`)
+  emitUpdate()
+}
+
+/* Fake download: percent grows to 99, the verified state becomes ready, then
+   the installer is "launched", the card settles on installing and — in the
+   lab — the window moves on to the real setup screen install. */
+function startFakeDownload(): void {
+  stopUpdateTimers()
+  state.update = {
+    ...state.update,
+    status: 'downloading',
+    percent: 0,
+    downloaded: 0,
+    canInstall: false,
+    code: undefined,
+    message: undefined,
+  }
+  emitUpdate()
+  updateProgressTimer = setInterval(() => {
+    if (state.update.status !== 'downloading') {
+      stopUpdateTimers()
+      return
+    }
+    const next = Math.min(99, state.update.percent + 3 + Math.floor(Math.random() * 5))
+    state.update = {
+      ...state.update,
+      percent: next,
+      downloaded: Math.round((UPDATE_ASSET_SIZE * next) / 100),
+    }
+    emitUpdate()
+    if (next >= 99) {
+      if (updateProgressTimer !== null) {
+        clearInterval(updateProgressTimer)
+        updateProgressTimer = null
+      }
+      updateReadyTimer = setTimeout(() => {
+        updateReadyTimer = null
+        if (state.update.status !== 'downloading') return
+        state.update = {
+          ...state.update,
+          status: 'ready',
+          percent: 100,
+          downloaded: UPDATE_ASSET_SIZE,
+          canInstall: true,
+        }
+        emitUpdate()
+        updateReadyTimer = setTimeout(() => {
+          updateReadyTimer = null
+          if (state.update.status !== 'ready') return
+          state.update = { ...state.update, status: 'installing' }
+          pushLog('update: установщик запущен (lab)')
+          emitUpdate()
+          openLabSetupUpdate()
+        }, 700)
+      }, 250)
+    }
+  }, 180)
+}
+
+function setUpdateState(command: LabUpdateCommand): void {
+  /* Every scenario button is a fresh lab world: the app is back on the base
+     install (1.1.0), and a pending automatic update start for the setup
+     screen is dropped, so the available → «Обновить» → setup install cycle can
+     be replayed. */
+  appVersion = UPDATE_CURRENT
+  clearLabAutoUpdate()
+  switch (command) {
+    case 'uptodate':
+      updateScenario = 'uptodate'
+      stopUpdateTimers()
+      state.update = buildUpdateState('uptodate')
+      emitUpdate()
+      break
+    case 'available':
+      updateScenario = 'available'
+      stopUpdateTimers()
+      state.update = buildUpdateState('available')
+      emitUpdate()
+      break
+    case 'nobuild':
+      updateScenario = 'nobuild'
+      stopUpdateTimers()
+      state.update = buildUpdateState('nobuild')
+      emitUpdate()
+      break
+    case 'error':
+      updateScenario = 'error'
+      stopUpdateTimers()
+      state.update = buildUpdateState('error')
+      emitUpdate()
+      break
+    case 'downloading':
+      updateScenario = 'available'
+      state.update = buildUpdateState('available')
+      startFakeDownload()
+      break
+    case 'ready':
+      updateScenario = 'available'
+      stopUpdateTimers()
+      state.update = {
+        ...buildUpdateState('available'),
+        status: 'ready',
+        percent: 100,
+        downloaded: UPDATE_ASSET_SIZE,
+      }
+      emitUpdate()
+      break
+    case 'installing':
+      updateScenario = 'available'
+      stopUpdateTimers()
+      state.update = {
+        ...buildUpdateState('available'),
+        status: 'installing',
+        percent: 100,
+        downloaded: UPDATE_ASSET_SIZE,
+      }
+      emitUpdate()
+      openLabSetupUpdate()
+      break
+    default:
+      break
+  }
+}
+
+function emitProbe(): void {
+  void Events.Emit('probe:state', probeCopy())
+  publishSnapshot()
+}
+
+function stopProbeTimer(): void {
+  if (probeTimer !== null) {
+    clearInterval(probeTimer)
+    probeTimer = null
+  }
+}
+
+/* Finishes a played run: the best strategy is persisted and becomes the
+   engine's strategy, as the real ProbeService does at the end of a run. */
+function finishProbeRun(): void {
+  stopProbeTimer()
+  const run = probeRun
+  probeRun = null
+  if (!run) return
+  const results = run.results.slice()
+  const best = pickBest(results)
+  const applied = Boolean(best && best.total > 0 && best.score >= best.total)
+  const finishedAt = new Date().toISOString()
+  if (applied && best) {
+    setEngine({ strategyId: best.strategyId })
+    if (run.previousStrategyId !== best.strategyId) emitState()
+    pushLog(`probe: подобрана стратегия ${best.strategyId} (${best.score} из ${best.total} проверок)`)
+    if (run.wasRunning) pushLog('probe: обход перезапущен с новой стратегией (lab)')
+  } else {
+    pushLog('probe: ни одна стратегия не прошла все проверки')
+  }
+  state.probe = {
+    status: 'done',
+    startedAt: state.probe.startedAt,
+    finishedAt,
+    completed: results.length,
+    total: PROBE_TOTAL,
+    checkCompleted: 0,
+    checkTotal: 0,
+    results,
+    bestStrategyId: best?.strategyId,
+    bestName: best?.name,
+    applied,
+    wasRunning: run.wasRunning,
+  }
+  emitProbe()
+}
+
+/* Mirrors the helper abort when SenAWG blocks the engine: running and final
+   error are emitted at once, while Start() still resolves to the initial
+   running snapshot afterwards — the exact race the App merge must survive. */
+function beginSenAWGBlockedProbe(): ProbeState {
+  stopProbeTimer()
+  probeRun = null
+  const startedAt = new Date().toISOString()
+  const wasRunning = state.engine.state === 'on' || state.engine.state === 'starting'
+  const running: ProbeState = {
+    status: 'running',
+    startedAt,
+    completed: 0,
+    total: PROBE_TOTAL,
+    checkCompleted: 0,
+    checkTotal: PROBE_CHECK_TOTAL,
+    results: [],
+    wasRunning,
+  }
+  state.probe = running
+  emitProbe()
+  const message = 'Сначала выключите SenAWG!'
+  state.probe = {
+    status: 'error',
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    completed: 0,
+    total: PROBE_TOTAL,
+    checkCompleted: 0,
+    checkTotal: 0,
+    results: [],
+    wasRunning,
+    message,
+    error: message,
+  }
+  pushLog(`probe: ${message}`)
+  emitProbe()
+  return { ...running, results: [] }
+}
+
+function beginProbeRun(): ProbeState {
+  stopProbeTimer()
+  probeRun = null
+  const previousStrategyId = state.engine.strategyId
+  const wasRunning = state.engine.state === 'on' || state.engine.state === 'starting'
+  const first = STRATEGIES[0]
+  state.probe = {
+    status: 'running',
+    startedAt: new Date().toISOString(),
+    current: first?.id,
+    currentName: first?.name,
+    completed: 0,
+    total: PROBE_TOTAL,
+    checkCompleted: 0,
+    checkTotal: PROBE_CHECK_TOTAL,
+    results: [],
+    wasRunning,
+  }
+  probeRun = { index: 0, checkDone: 0, results: [], wasRunning, previousStrategyId }
+  pushLog(`probe: подбор стратегии запущен, всего ${PROBE_TOTAL}`)
+  emitProbe()
+
+  probeTimer = setInterval(() => {
+    if (!probeRun || state.probe.status !== 'running') {
+      stopProbeTimer()
+      return
+    }
+    const current = STRATEGIES[probeRun.index]
+    if (!current) {
+      finishProbeRun()
+      return
+    }
+    if (probeRun.checkDone < PROBE_CHECK_TOTAL) {
+      /* One more check of the current strategy finished. */
+      probeRun.checkDone += 1
+      state.probe = {
+        ...state.probe,
+        completed: probeRun.results.length,
+        results: probeRun.results.slice(),
+        current: current.id,
+        currentName: current.name,
+        checkCompleted: probeRun.checkDone,
+        checkTotal: PROBE_CHECK_TOTAL,
+      }
+      emitProbe()
+      return
+    }
+    /* All six checks are in (the bar rested on 6 из 6 for one beat): record
+       the strategy, then either move on to the next one or finish the run. */
+    probeRun.results.push(probeResultFor(probeRun.index))
+    probeRun.index += 1
+    probeRun.checkDone = 0
+    if (probeRun.index >= STRATEGIES.length) {
+      finishProbeRun()
+      return
+    }
+    const next = STRATEGIES[probeRun.index]
+    state.probe = {
+      ...state.probe,
+      completed: probeRun.results.length,
+      results: probeRun.results.slice(),
+      current: next?.id,
+      currentName: next?.name,
+      checkCompleted: 0,
+      checkTotal: PROBE_CHECK_TOTAL,
+    }
+    emitProbe()
+  }, PROBE_TICK_MS)
+
+  return probeCopy()
+}
+
+function cancelProbeRun(): ProbeState {
+  stopProbeTimer()
+  const run = probeRun
+  probeRun = null
+  if (state.probe.status !== 'running') return probeCopy()
+  if (run && state.engine.strategyId !== run.previousStrategyId) {
+    setEngine({ strategyId: run.previousStrategyId })
+    emitState()
+  }
+  const results = run ? run.results.slice() : state.probe.results ?? []
+  state.probe = {
+    status: 'cancelled',
+    startedAt: state.probe.startedAt,
+    finishedAt: new Date().toISOString(),
+    completed: run ? results.length : state.probe.completed,
+    total: state.probe.total || PROBE_TOTAL,
+    checkCompleted: 0,
+    checkTotal: 0,
+    results,
+    wasRunning: run ? run.wasRunning : state.probe.wasRunning,
+  }
+  pushLog('probe: подбор остановлен, стратегия осталась прежней')
+  emitProbe()
+  return probeCopy()
+}
+
+/* Lab panel scenarios: plant a ready snapshot instead of playing the run. */
+function setLabProbe(command: LabProbeCommand): void {
+  stopProbeTimer()
+  probeRun = null
+  const now = new Date().toISOString()
+  const wasRunning = state.engine.state === 'on'
+  switch (command) {
+    case 'idle':
+      state.probe = {
+        status: 'idle',
+        completed: 0,
+        total: PROBE_TOTAL,
+        checkCompleted: 0,
+        checkTotal: 0,
+        results: [],
+      }
+      pushLog('probe: lab → idle')
+      break
+    case 'running': {
+      const results = STRATEGIES.slice(0, PROBE_RUNNING_DONE).map((_, i) => probeResultFor(i))
+      const next = STRATEGIES[PROBE_RUNNING_DONE]
+      state.probe = {
+        status: 'running',
+        startedAt: now,
+        current: next?.id,
+        currentName: next?.name,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: 2,
+        checkTotal: PROBE_CHECK_TOTAL,
+        results,
+        wasRunning,
+      }
+      pushLog('probe: lab → running (9 из 24, 2 из 6)')
+      break
+    }
+    case 'running-checks': {
+      const results = STRATEGIES.slice(0, PROBE_RUNNING_CHECKS_DONE).map((_, i) => probeResultFor(i))
+      const current = STRATEGIES[PROBE_RUNNING_CHECKS_DONE]
+      state.probe = {
+        status: 'running',
+        startedAt: now,
+        current: current?.id,
+        currentName: current?.name,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: PROBE_RUNNING_CHECKS_AT,
+        checkTotal: PROBE_CHECK_TOTAL,
+        results,
+        wasRunning,
+      }
+      pushLog('probe: lab → running-checks (3 из 24, 5 из 6)')
+      break
+    }
+    case 'done-all': {
+      const results = STRATEGIES.map((_, i) => probeResultFor(i))
+      const best = results.find((item) => item.strategyId === PROBE_BEST_ID) ?? pickBest(results)
+      if (best && state.engine.strategyId !== best.strategyId) {
+        setEngine({ strategyId: best.strategyId })
+        emitState()
+      }
+      state.probe = {
+        status: 'done',
+        startedAt: now,
+        finishedAt: now,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: 0,
+        checkTotal: 0,
+        results,
+        bestStrategyId: best?.strategyId,
+        bestName: best?.name,
+        applied: true,
+        wasRunning,
+      }
+      pushLog(`probe: lab → done-all, применена ${best?.strategyId ?? '—'}`)
+      break
+    }
+    case 'done-partial': {
+      const results = STRATEGIES.map((_, i) => probeResultFor(i, false))
+      const best = pickBest(results)
+      state.probe = {
+        status: 'done',
+        startedAt: now,
+        finishedAt: now,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: 0,
+        checkTotal: 0,
+        results,
+        bestStrategyId: best?.strategyId,
+        bestName: best?.name,
+        applied: false,
+        wasRunning,
+      }
+      pushLog('probe: lab → done-partial, стратегия не применена')
+      break
+    }
+    case 'cancelled': {
+      const results = STRATEGIES.slice(0, PROBE_RUNNING_DONE).map((_, i) => probeResultFor(i))
+      state.probe = {
+        status: 'cancelled',
+        startedAt: now,
+        finishedAt: now,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: 0,
+        checkTotal: 0,
+        results,
+        wasRunning,
+      }
+      pushLog('probe: lab → cancelled')
+      break
+    }
+    case 'error':
+      state.probe = {
+        status: 'error',
+        startedAt: now,
+        finishedAt: now,
+        completed: 4,
+        total: PROBE_TOTAL,
+        checkCompleted: 0,
+        checkTotal: 0,
+        results: [],
+        error: 'Не удалось подобрать стратегию: служба проверки не отвечает.',
+      }
+      pushLog('probe: lab → error')
+      break
+    default:
+      break
+  }
+  emitProbe()
 }
 
 function emitState(): void {
@@ -223,7 +947,7 @@ function setLink(connected: boolean): void {
     ? {
         connected: true,
         addr: SOCKET,
-        helperVersion: '1.0.0',
+        helperVersion: '1.1.0',
         helperPid: 4210,
       }
     : {
@@ -241,6 +965,21 @@ function setStrategy(id: string): EngineStatus {
   pushLog(`strategy: выбрана ${id}, движок не перезапускался`)
   publishSnapshot()
   return statusCopy()
+}
+
+/* Lab panel only: plant Game Filter settings without going through the busy
+   check below, so the Settings row and the dialog can be looked at in every
+   mode (off, both protocols, custom ranges) without playing a probe. */
+function plantGameFilter(settings: GameFilterSettings): void {
+  const next: GameFilterSettings = {
+    mode: settings.mode,
+    tcpRange: settings.tcpRange,
+    udpRange: settings.udpRange,
+  }
+  setEngine({ gameFilter: next })
+  emitState()
+  pushLog(`lab: game filter → ${next.mode} (tcp ${next.tcpRange}, udp ${next.udpRange})`)
+  publishSnapshot()
 }
 
 function addLog(line?: string): void {
@@ -261,6 +1000,8 @@ function snapshot() {
     uninstallFail: state.uninstallFail,
     installed: state.installed,
     senawgRunning: state.senawgRunning,
+    update: updateCopy(),
+    probe: probeCopy(),
   }
 }
 
@@ -311,6 +1052,15 @@ const controller: LabController = {
     pushLog(enabled ? 'senawg: приложение SenAWG запущено' : 'senawg: приложение SenAWG закрыто')
     publishSnapshot()
   },
+  setUpdate(command) {
+    setUpdateState(command)
+  },
+  setProbe(command) {
+    setLabProbe(command)
+  },
+  setGameFilter(settings) {
+    plantGameFilter(settings)
+  },
 }
 
 installLabBridge(controller)
@@ -319,7 +1069,8 @@ installLabBridge(controller)
 
 export const AppService = {
   Version(): Promise<string> {
-    return Promise.resolve('1.0.0')
+    /* Follows the simulated post-install restart (1.1.0 → 1.2.0). */
+    return Promise.resolve(appVersion)
   },
   TrayAvailable(): Promise<boolean> {
     return Promise.resolve(true)
@@ -350,6 +1101,92 @@ export const AppService = {
   },
 }
 
+/* Mirrors UpdateService: State returns the snapshot, Check flips to checking
+   and resolves to the seeded scenario after a beat, Update downloads with fake
+   progress and lands on installing. Check's own answer is deliberately
+   resolved after the result event with the stale «checking» snapshot: in
+   Wails the RPC response can lose the race against update:state, and the App
+   must keep the finished snapshot. */
+export const UpdateService = {
+  State(): Promise<UpdateState> {
+    return Promise.resolve(updateCopy())
+  },
+  Check(): Promise<UpdateState> {
+    if (
+      state.update.status === 'downloading' ||
+      state.update.status === 'checking' ||
+      state.update.status === 'installing'
+    ) {
+      return Promise.resolve(updateCopy())
+    }
+    stopUpdateTimers()
+    state.update = {
+      ...state.update,
+      status: 'checking',
+      percent: 0,
+      downloaded: 0,
+      canInstall: false,
+      code: undefined,
+      message: undefined,
+    }
+    const staleChecking = updateCopy()
+    emitUpdate()
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = null
+      if (state.update.status !== 'checking') return
+      state.update = buildUpdateState(updateScenario)
+      emitUpdate()
+    }, 500)
+    return new Promise((resolve) => {
+      setTimeout(() => resolve(staleChecking), 650)
+    })
+  },
+  Update(): Promise<void> {
+    if (
+      state.update.status === 'downloading' ||
+      state.update.status === 'checking' ||
+      state.update.status === 'installing'
+    ) {
+      return Promise.reject(new Error('Обновление уже выполняется.'))
+    }
+    if (state.update.status === 'ready') {
+      stopUpdateTimers()
+      state.update = { ...state.update, status: 'installing' }
+      pushLog('update: установщик запущен (lab)')
+      emitUpdate()
+      openLabSetupUpdate()
+      return Promise.resolve()
+    }
+    if (state.update.status !== 'available' || !state.update.canInstall) {
+      return Promise.reject(new Error('Обновление недоступно.'))
+    }
+    updateScenario = 'available'
+    startFakeDownload()
+    return Promise.resolve()
+  },
+}
+
+/* Mirrors ProbeService: State returns the snapshot; Start walks all strategies
+   on a beat and resolves to the first running snapshot; Cancel stops the walk
+   and restores the strategy that was active before Start. */
+export const ProbeService = {
+  State(): Promise<ProbeState> {
+    return Promise.resolve(probeCopy())
+  },
+  Start(): Promise<ProbeState> {
+    if (state.probe.status === 'running') {
+      return Promise.resolve(probeCopy())
+    }
+    if (state.senawgRunning) {
+      return Promise.resolve(beginSenAWGBlockedProbe())
+    }
+    return Promise.resolve(beginProbeRun())
+  },
+  Cancel(): Promise<ProbeState> {
+    return Promise.resolve(cancelProbeRun())
+  },
+}
+
 export const EngineService = {
   Status(): Promise<EngineStatus> {
     return Promise.resolve(statusCopy())
@@ -363,13 +1200,21 @@ export const EngineService = {
       logs: state.logs.slice(-200),
       link: linkCopy(),
       socket: SOCKET,
-      helperVersion: '1.0.0',
+      helperVersion: '1.1.0',
     })
   },
   SenAWGRunning(): Promise<boolean> {
     return Promise.resolve(state.senawgRunning)
   },
+  /* While a strategy probe runs the probe owns the engine: Start, Stop,
+     SetStrategy and SetGameFilter answer BUSY with the same prefixed phrase
+     the real helper sends across Wails («BUSY: …»), so the UI stripping and
+     the quiet hint are exercised. The probe walk itself uses the mock's
+     internal state helpers, so the run is not affected. */
   Start(strategyID: string): Promise<EngineStatus> {
+    if (state.probe.status === 'running') {
+      return Promise.reject(new Error(PROBE_BUSY_LAB))
+    }
     if (state.senawgRunning) {
       cancelTransition()
       const message = 'Сначала выключите SenAWG!'
@@ -382,9 +1227,15 @@ export const EngineService = {
     return Promise.resolve(startEngine(strategyID))
   },
   Stop(): Promise<EngineStatus> {
+    if (state.probe.status === 'running') {
+      return Promise.reject(new Error(PROBE_BUSY_LAB))
+    }
     return Promise.resolve(stopEngine())
   },
   SetStrategy(strategyID: string): Promise<EngineStatus> {
+    if (state.probe.status === 'running') {
+      return Promise.reject(new Error(PROBE_BUSY_LAB))
+    }
     return Promise.resolve(setStrategy(strategyID))
   },
   SetAutoStart(enabled: boolean): Promise<EngineStatus> {
@@ -393,6 +1244,45 @@ export const EngineService = {
     pushLog(`engine: автостарт ${enabled ? 'включён' : 'выключен'}`)
     publishSnapshot()
     return Promise.resolve(statusCopy())
+  },
+  /* Mirrors EngineService.SetGameFilter: refused while a strategy probe is
+     running (the backend answers BUSY with the same phrase), invalid input is
+     refused like the helper's validator would, and an accepted change is
+     stored with its ranges trimmed around commas. A running engine is
+     restarted by the backend; the mock keeps it on and emits the new state. */
+  SetGameFilter(settings: GameFilterSettings): Promise<EngineStatus> {
+    /* A short lag like an IPC round trip (and a restarting engine): the
+       dialog's pending «Применяем…» state is visible in the lab. */
+    return new Promise((resolve, reject) => {
+      setTimeout(() => {
+        if (state.probe.status === 'running') {
+          reject(new Error(PROBE_BUSY_LAB))
+          return
+        }
+        const mode = settings?.mode
+        if (mode !== 'off' && mode !== 'tcp-udp' && mode !== 'tcp' && mode !== 'udp') {
+          reject(new Error('Неизвестный режим Game Filter'))
+          return
+        }
+        const tcpRange = normalizeRange(typeof settings.tcpRange === 'string' ? settings.tcpRange : '')
+        const udpRange = normalizeRange(typeof settings.udpRange === 'string' ? settings.udpRange : '')
+        const invalid = checkPortRange(tcpRange) || checkPortRange(udpRange)
+        if (invalid) {
+          reject(new Error(invalid))
+          return
+        }
+        const wasRunning = state.engine.state === 'on'
+        setEngine({ gameFilter: { mode, tcpRange, udpRange } })
+        emitState()
+        pushLog(
+          `engine: game filter ${mode} (tcp ${tcpRange}, udp ${udpRange})${
+            wasRunning ? ', движок перезапущен' : ''
+          }`,
+        )
+        publishSnapshot()
+        resolve(statusCopy())
+      }, 300)
+    })
   },
 }
 
@@ -497,6 +1387,12 @@ export const SetupService = {
     installing = true
     const fail = state.setupFail
     const destination = target || DEFAULT_SETUP_TARGET
+    /* An update in the lab: the mock updater left the offered version in the
+       «installing» snapshot. When this install finishes, the app becomes that
+       version and the update state turns «uptodate» (see
+       completeUpdateInstall), so the window SetupScreen hands back to the app
+       is already on 1.2.0. */
+    const pendingVersion = state.update.status === 'installing' ? state.update.latest || UPDATE_NEXT : ''
     /* Mirror the helper's flag: the desktop shortcut follows the checkbox,
        the Start Menu one is always made. The log keeps both readable. */
     pushLog(
@@ -537,6 +1433,7 @@ export const SetupService = {
       }
       state.installed = true
       rememberInstalled(true)
+      if (pendingVersion) completeUpdateInstall(pendingVersion)
       void Events.Emit('setup:progress', final)
       pushLog('setup: установка завершена')
       publishSnapshot()

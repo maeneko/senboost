@@ -34,7 +34,17 @@ export const HelperLink = "helper:link";
 export const ListsChanged = "lists:changed";
 
 /**
+ * Name of the custom event "probe:state".
+ */
+export const ProbeState = "probe:state";
+
+/**
  * Name of the custom event "setup:progress".
  */
 export const SetupProgress = "setup:progress";
+
+/**
+ * Name of the custom event "update:state".
+ */
+export const UpdateState = "update:state";
 

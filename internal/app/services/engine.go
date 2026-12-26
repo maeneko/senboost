@@ -60,8 +60,9 @@ func (s *EngineService) Status() (contract.EngineStatus, error) {
 	return status, nil
 }
 
-// SenAWGRunning reports whether another bypass app (SenAWG) is running; the
-// engine refuses to start while it is, and the home card shows the hint.
+// SenAWGRunning reports whether SenAWG's VPN tunnel is active; the engine
+// refuses to start while it is, and the home card shows the hint. An open
+// SenAWG window with the VPN switched off does not count.
 func (s *EngineService) SenAWGRunning() bool {
 	return senawg.Running()
 }
@@ -107,6 +108,18 @@ func (s *EngineService) SetAutoStart(enabled bool) (contract.EngineStatus, error
 	ctx, cancel := s.requestContext()
 	defer cancel()
 	status, err := s.deps.Client.SetAutoStart(ctx, enabled)
+	if err != nil {
+		return contract.EngineStatus{}, err
+	}
+	s.deps.Bus.SetState(status)
+	return status, nil
+}
+
+// SetGameFilter applies Flowseal's Game Filter mode and port ranges.
+func (s *EngineService) SetGameFilter(settings contract.GameFilterSettings) (contract.EngineStatus, error) {
+	ctx, cancel := s.requestContext()
+	defer cancel()
+	status, err := s.deps.Client.SetGameFilter(ctx, settings)
 	if err != nil {
 		return contract.EngineStatus{}, err
 	}

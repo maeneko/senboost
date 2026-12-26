@@ -17,7 +17,9 @@ declare module "@wailsio/runtime" {
             "engine:state": contract$0.EngineStatus;
             "helper:link": contract$0.LinkState;
             "lists:changed": contract$0.ListsChanged;
+            "probe:state": contract$0.ProbeState;
             "setup:progress": contract$0.SetupProgress;
+            "update:state": contract$0.UpdateState;
         }
     }
 }

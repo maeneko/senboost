@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/maeneko/senboost/internal/contract"
 )
 
 type recorder struct {
@@ -73,6 +75,39 @@ func TestFakeLifecycle(t *testing.T) {
 	}
 }
 
+func TestFakeGameFilter(t *testing.T) {
+	fake := newFake()
+	fake.SetTransitionDelay(time.Millisecond)
+	rec := &recorder{}
+	fake.SetObserver(rec)
+
+	enabled := contract.GameFilterSettings{Mode: contract.GameFilterTCPUDP, TCPRange: "80,443", UDPRange: "50000-50100"}
+	if err := fake.SetGameFilter(enabled); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	stored := fake.gameFilter
+	fake.mu.Unlock()
+	if stored != enabled {
+		t.Fatalf("fake stored gameFilter = %+v, want %+v", stored, enabled)
+	}
+	off := contract.DefaultGameFilterSettings()
+	if err := fake.SetGameFilter(off); err != nil {
+		t.Fatal(err)
+	}
+	logs := strings.Join(fake.Logs(), "\n")
+	if !strings.Contains(logs, "game filter: tcp-udp tcp=80,443 udp=50000-50100") ||
+		!strings.Contains(logs, "game filter disabled") {
+		t.Fatalf("missing game filter logs: %v", fake.Logs())
+	}
+	rec.mu.Lock()
+	states := len(rec.states)
+	rec.mu.Unlock()
+	if states != 2 {
+		t.Fatalf("observer states = %d, want 2", states)
+	}
+}
+
 func TestStartRequiresStrategy(t *testing.T) {
 	fake := newFake()
 	if err := fake.Start(context.Background(), ""); err != ErrNoStrategy {
@@ -96,6 +131,9 @@ func TestBusyDuringTransition(t *testing.T) {
 	}
 	if err := fake.Stop(context.Background()); err != ErrBusy {
 		t.Fatalf("stop during start err = %v", err)
+	}
+	if err := fake.SetGameFilter(contract.DefaultGameFilterSettings()); err != ErrBusy {
+		t.Fatalf("game filter during start err = %v", err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

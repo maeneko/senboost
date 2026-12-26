@@ -12,6 +12,10 @@ const (
 	// EventOpenSetup asks a running app window to switch to the setup /
 	// maintenance screen when the installer is launched as a second instance.
 	EventOpenSetup = "app:open-setup"
+	// EventUpdateState carries every updater transition to the settings screen.
+	EventUpdateState = "update:state"
+	// EventProbeState carries every auto-strategy probe transition.
+	EventProbeState = "probe:state"
 )
 
 // LinkState is the payload of helper:link.

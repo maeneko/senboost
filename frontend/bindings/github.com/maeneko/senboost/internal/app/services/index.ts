@@ -4,12 +4,16 @@
 import * as AppService from "./appservice.js";
 import * as EngineService from "./engineservice.js";
 import * as ListsService from "./listsservice.js";
+import * as ProbeService from "./probeservice.js";
 import * as SetupService from "./setupservice.js";
+import * as UpdateService from "./updateservice.js";
 export {
     AppService,
     EngineService,
     ListsService,
-    SetupService
+    ProbeService,
+    SetupService,
+    UpdateService
 };
 
 export type {

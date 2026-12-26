@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/maeneko/senboost/internal/contract"
 	"github.com/maeneko/senboost/internal/strategies"
 )
 
@@ -52,11 +53,16 @@ func buildWinws2Args(s strategies.Strategy, opts strategies.Options) ([]string, 
 
 // winws2Options maps the asset root to the strategy expander options. Lists
 // and Lua scripts live at the top level of the Flowseal release tree.
-func winws2Options(dir, binDir string) strategies.Options {
+// %GameFilterTCP% and %GameFilterUDP% expand according to the Game Filter mode
+// and port ranges; disabled protocols stay at the Flowseal port 12.
+func winws2Options(dir, binDir string, gameFilter contract.GameFilterSettings) strategies.Options {
+	tcp, udp := strategies.GameFilterRanges(string(gameFilter.Mode), gameFilter.TCPRange, gameFilter.UDPRange)
 	return strategies.Options{
-		BinDir:    binDir,
-		ListsDir:  filepath.Join(dir, "lists"),
-		LuaDir:    filepath.Join(dir, "lua"),
-		YoutubeWS: true,
+		BinDir:        binDir,
+		ListsDir:      filepath.Join(dir, "lists"),
+		LuaDir:        filepath.Join(dir, "lua"),
+		GameFilterTCP: tcp,
+		GameFilterUDP: udp,
+		YoutubeWS:     true,
 	}
 }

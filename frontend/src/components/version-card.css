@@ -1,28 +1,68 @@
 /* ── Version status card (components/version-card.tsx) ── */
 
+/* One compact row: mark, text, action on the right. The card only grows
+   when the state itself needs more (progress bar, error code). */
 .version-card {
+  --version-mark: 40px;
+  position: relative;
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: var(--version-mark) minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--space-3);
-  padding: 14px var(--space-4);
+  min-height: 64px;
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-inner);
   background: var(--surface-container);
 }
 
+/* The mark carries the state: neutral while checking or without a build,
+   green when up to date, accent when an update is on its way, red on error. */
 .version-mark {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: var(--version-mark);
+  height: var(--version-mark);
   border-radius: 50%;
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-fg);
+  transition:
+    background-color var(--motion-base) var(--ease-standard),
+    color var(--motion-base) var(--ease-standard);
+}
+
+.version-card[data-tone='ok'] .version-mark {
   background: var(--status-ok-bg);
   color: var(--status-ok-fg);
 }
 
+.version-card[data-tone='accent'] .version-mark {
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.version-card[data-tone='error'] .version-mark {
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+}
+
 .version-mark .icon {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+}
+
+/* While the update downloads, the arrow gently bobs up and down; the motion
+   is the only cue that the work is live, so it stays subtle. */
+@keyframes version-icon-bob {
+  from {
+    transform: translateY(1px);
+  }
+  to {
+    transform: translateY(-2px);
+  }
+}
+
+.version-card[data-progress] .version-mark .icon {
+  animation: version-icon-bob 1.1s ease-in-out infinite alternate;
 }
 
 .version-body {
@@ -30,7 +70,24 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding-top: 1px;
+}
+
+/* Downloading has no hint under the title: keep the title and the mark pinned
+   to the top so they stay on the same line and do not drift apart when the
+   narrow card grows (360px). */
+.version-card[data-progress] .version-body,
+.version-card[data-progress] .version-mark {
+  align-self: start;
+}
+
+/* The support code shares the title line, so an error card stays as compact
+   as the other states. On a narrow window the chip wraps under the title. */
+.version-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .version-title {
@@ -39,6 +96,7 @@
   font-size: var(--body-medium-size);
   line-height: var(--body-medium-line);
   font-weight: var(--weight-medium);
+  white-space: nowrap;
 }
 
 .version-hint {
@@ -46,10 +104,174 @@
   color: var(--on-surface-muted);
   font-size: var(--body-small-size);
   line-height: var(--body-small-line);
+  text-wrap: pretty;
+}
+
+/* MD3 linear progress: a 6px pill track from the text column to the right
+   padding edge (it starts after the mark), a rounded primary active indicator
+   and a 6px stop indicator dot at the end with a 6px gap. Pinned near the
+   bottom edge so the downloading card stays the same height as the rest. */
+.version-progress {
+  position: absolute;
+  left: calc(var(--space-4) + var(--version-mark) + var(--space-3));
+  right: var(--space-4);
+  bottom: 14px;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--surface-container-highest);
+}
+
+.version-progress::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--primary);
+}
+
+.version-progress-fill {
+  display: block;
+  height: 100%;
+  max-width: calc(100% - 12px);
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width var(--duration-short4) var(--ease-standard);
+}
+
+/* Support code chip: mono, quiet tonal fill, same shape as the notice chip. */
+.version-code {
+  display: inline-block;
+  padding: 1px var(--space-2);
+  border-radius: var(--shape-small);
+  background: color-mix(in srgb, var(--on-surface-muted) 14%, transparent);
+  color: var(--on-surface-muted);
+  font-family: var(--mono);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  user-select: all;
+}
+
+.version-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-self: center;
+}
+
+/* Download status sits in the right column on the title line, while the bar
+   runs along the bottom edge of the card. */
+.version-corner {
+  align-self: start;
+  justify-self: end;
+  padding-top: 2px;
+  color: var(--primary);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* The narrow window shows «Загрузка… N%» so the title never runs into it. */
+.version-corner-compact {
+  display: none;
+}
+
+.version-action {
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: var(--label-large-size);
+  line-height: var(--label-large-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.version-action:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.version-action-filled {
+  padding: 0 var(--space-4);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+@media (hover: hover) {
+  .version-action:hover {
+    background: color-mix(in srgb, var(--primary) calc(var(--state-hover) * 100%), transparent);
+  }
+
+  .version-action-filled:hover {
+    background: color-mix(in srgb, var(--on-primary) calc(var(--state-hover) * 100%), var(--primary));
+  }
+}
+
+.version-action:active {
+  background: color-mix(in srgb, var(--primary) calc(var(--state-pressed) * 100%), transparent);
+}
+
+.version-action-filled:active {
+  background: color-mix(in srgb, var(--on-primary) calc(var(--state-pressed) * 100%), var(--primary));
+}
+
+.version-action:disabled {
+  background: var(--disabled-container);
+  color: var(--disabled-content);
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .version-mark,
+  .version-progress-fill,
+  .version-action {
+    transition: none;
+  }
+
+  .version-card[data-progress] .version-mark .icon {
+    animation: none;
+  }
 }
 
 @media (max-width: 420px) {
   .version-card {
-    padding: 12px var(--space-3);
+    gap: var(--space-2);
+    min-height: 74px;
+    padding: 10px var(--space-3);
+  }
+
+  .version-action {
+    min-height: 44px;
+    padding: 0 var(--space-2);
+  }
+
+  .version-action-filled {
+    padding: 0 var(--space-3);
+  }
+
+  /* The narrow card is taller (74px) to match the two-line states; lift the
+     bar to the mark's bottom edge so the title-bar gap does not grow. */
+  .version-progress {
+    left: calc(var(--space-3) + var(--version-mark) + var(--space-2));
+    right: var(--space-3);
+    bottom: 24px;
+  }
+
+  .version-corner-full {
+    display: none;
+  }
+
+  .version-corner-compact {
+    display: inline;
   }
 }

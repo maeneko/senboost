@@ -6,6 +6,7 @@ import (
 	"github.com/maeneko/senboost/internal/app/events"
 	"github.com/maeneko/senboost/internal/app/helperclient"
 	"github.com/maeneko/senboost/internal/app/settings"
+	"github.com/maeneko/senboost/internal/app/updater"
 )
 
 // Autostart is the GUI login-item controller, implemented in app.go on top of
@@ -37,4 +38,7 @@ type Deps struct {
 	// SetAlwaysOnTop raises or lowers the application window; setup keeps it
 	// on top while an install, update or reinstall is in progress.
 	SetAlwaysOnTop func(bool)
+	// Update is the in-app updater shared by the startup check and the
+	// settings screen.
+	Update *updater.Updater
 }

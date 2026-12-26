@@ -28,6 +28,7 @@ type Bus struct {
 	state contract.EngineStatus
 	link  contract.LinkState
 	setup contract.SetupProgress
+	probe contract.ProbeState
 	lists []contract.List
 }
 
@@ -55,6 +56,10 @@ func (b *Bus) HandlePush(push contract.Push) {
 		b.AddLogs(push.Lines)
 	case contract.EventListsChanged:
 		b.SetLists(push.Lists)
+	case contract.EventProbeState:
+		if push.Probe != nil {
+			b.EmitProbe(*push.Probe)
+		}
 	}
 }
 
@@ -180,4 +185,22 @@ func (b *Bus) Setup() contract.SetupProgress {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.setup
+}
+
+// EmitProbe caches and emits probe:state.
+func (b *Bus) EmitProbe(state contract.ProbeState) {
+	b.mu.Lock()
+	b.probe = state
+	emit := b.emitter
+	b.mu.Unlock()
+	if emit != nil {
+		emit(contract.EventProbeState, state)
+	}
+}
+
+// Probe returns the last known probe snapshot.
+func (b *Bus) Probe() contract.ProbeState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.probe
 }

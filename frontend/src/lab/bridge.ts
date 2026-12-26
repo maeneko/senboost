@@ -6,13 +6,16 @@
 // or in a normal build.
 
 import { Events } from '@wailsio/runtime'
+import type { GameFilterSettings } from '../types'
 import type {
   LabCommand,
   LabEngineCommand,
   LabPage,
+  LabProbeCommand,
   LabSnapshot,
   LabSnapshotMessage,
   LabTheme,
+  LabUpdateCommand,
 } from './protocol'
 import { LAB_CHANNEL } from './protocol'
 
@@ -26,6 +29,9 @@ export interface LabController {
   setUninstallFail(enabled: boolean): void
   setInstalled(installed: boolean): void
   setSenawg(enabled: boolean): void
+  setUpdate(command: LabUpdateCommand): void
+  setProbe(command: LabProbeCommand): void
+  setGameFilter(settings: GameFilterSettings): void
 }
 
 let controller: LabController | null = null
@@ -82,6 +88,23 @@ function handleMessage(event: MessageEvent): void {
     case 'lab:set-senawg':
       controller.setSenawg(Boolean(command.enabled))
       break
+    case 'lab:set-update':
+      if (typeof command.state === 'string') controller.setUpdate(command.state as LabUpdateCommand)
+      break
+    case 'lab:set-probe':
+      if (typeof command.state === 'string') controller.setProbe(command.state as LabProbeCommand)
+      break
+    case 'lab:set-game-filter': {
+      const settings = command.settings as Partial<GameFilterSettings> | undefined
+      if (settings && typeof settings === 'object') {
+        controller.setGameFilter({
+          mode: settings.mode as GameFilterSettings['mode'],
+          tcpRange: typeof settings.tcpRange === 'string' ? settings.tcpRange : '1024-65535',
+          udpRange: typeof settings.udpRange === 'string' ? settings.udpRange : '1024-65535',
+        })
+      }
+      break
+    }
     case 'lab:open-setup':
       /* Same event the backend emits when setup is launched while the app is
          already running: the iframe root turns the app into setup in place. */

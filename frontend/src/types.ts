@@ -11,7 +11,23 @@ export interface EngineStatus {
   startedAt?: string
   error?: string
   autoStart: boolean
+  /* Flowseal Game Filter: which protocols are bypassed on high ports and the
+     port lists for each; applied to a running engine by restarting it. */
+  gameFilter: GameFilterSettings
   enginePid: number
+}
+
+/* Game Filter mode: off, both protocols on their own port lists, or only one
+   of the two. Inactive protocols keep their list for when they are switched
+   back on. */
+export type GameFilterMode = 'off' | 'tcp-udp' | 'tcp' | 'udp'
+
+export interface GameFilterSettings {
+  mode: GameFilterMode
+  /* Comma-separated ports or ranges, e.g. "1024-65535"; validated by the
+     helper and mirrored client-side in lib/game-filter.ts. */
+  tcpRange: string
+  udpRange: string
 }
 
 export interface LinkState {
@@ -44,6 +60,33 @@ export interface SetupProgress {
   error?: string
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'uptodate'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'installing'
+  | 'error'
+
+export interface UpdateState {
+  status: UpdateStatus
+  current: string
+  latest?: string
+  releaseUrl?: string
+  publishedAt?: string
+  notes?: string
+  checkedAt?: string
+  assetName?: string
+  assetSize?: number
+  downloaded?: number
+  percent: number
+  canInstall: boolean
+  code?: string
+  message?: string
+}
+
 export interface Diagnostics {
   status: EngineStatus
   logs: string[]
@@ -70,4 +113,52 @@ export interface StrategyInfo {
   id: string
   name: string
   profiles: number
+}
+
+/* Auto strategy probe: «Подбор стратегии» runs every strategy on this machine
+   in the current network and applies the best one. Mirror of internal/contract
+   ProbeState; the snapshot arrives from ProbeService.State()/Start()/Cancel()
+   and as the `probe:state` event. */
+export type ProbeStatus = 'idle' | 'running' | 'done' | 'cancelled' | 'error'
+export type ProbeClass = 'tls' | 'http' | 'quic' | 'stun'
+
+export interface ProbeCheckResult {
+  id: string
+  class: ProbeClass
+  label: string
+  ok: boolean
+  skipped?: boolean
+  latencyMs?: number
+  detail?: string
+}
+
+export interface ProbeStrategyResult {
+  strategyId: string
+  name: string
+  started: boolean
+  score: number
+  total: number
+  checks: ProbeCheckResult[]
+  error?: string
+}
+
+export interface ProbeState {
+  status: ProbeStatus
+  startedAt?: string
+  finishedAt?: string
+  current?: string
+  currentName?: string
+  completed: number
+  total: number
+  /* Checks done / total checks of the strategy being probed right now
+     (0..checkTotal, reset for each strategy; 0/0 outside a running run). */
+  checkCompleted: number
+  checkTotal: number
+  results: ProbeStrategyResult[]
+  bestStrategyId?: string
+  bestName?: string
+  applied?: boolean
+  wasRunning?: boolean
+  message?: string
+  error?: string
 }
