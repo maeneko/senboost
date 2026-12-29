@@ -138,7 +138,11 @@ func cloneProbeState(s contract.ProbeState) contract.ProbeState {
 	out.Results = make([]contract.ProbeStrategyResult, len(s.Results))
 	for i, res := range s.Results {
 		cp := res
-		cp.Checks = append([]contract.ProbeCheckResult(nil), res.Checks...)
+		// Keep Checks a non-nil empty slice: JSON encodes a nil slice as null,
+		// and the UI expects an array for every result (a strategy that did
+		// not start carries "checks": [] rather than null).
+		cp.Checks = make([]contract.ProbeCheckResult, len(res.Checks))
+		copy(cp.Checks, res.Checks)
 		out.Results[i] = cp
 	}
 	return out
@@ -463,7 +467,9 @@ func (r *ProbeRunner) finishDone(ctx context.Context, prev string, wasRunning bo
 
 	switch {
 	case bestIdx < 0 || results[bestIdx].Score == 0:
-		// Nothing worked: never overwrite the configured strategy.
+		// Nothing worked: never overwrite the configured strategy. Clearing the
+		// last recommendation makes the next startup fall back to strategyId.
+		_ = r.cfg.SetRecommendedStrategy("")
 		state.Message = "Рабочая стратегия не найдена — оставлена прежняя."
 		if wasRunning && prev != "" {
 			if err := r.eng.Start(restartCtx, prev); err != nil {
@@ -486,6 +492,8 @@ func (r *ProbeRunner) finishDone(ctx context.Context, prev string, wasRunning bo
 			break
 		}
 		state.Applied = true
+		// Remember the last working recommendation for engine autostart.
+		_ = r.cfg.SetRecommendedStrategy(best.StrategyID)
 		if wasRunning {
 			if err := r.eng.Start(restartCtx, best.StrategyID); err != nil {
 				state.Error = probeErrorText(err)

@@ -39,7 +39,7 @@ type Winws2 struct {
 	assetsDir  string
 	gameFilter contract.GameFilterSettings
 
-	cmd      *exec.Cmd
+	proc     *winws2Process
 	job      windows.Handle
 	done     chan struct{}
 	stopping bool
@@ -111,13 +111,17 @@ func (w *Winws2) Start(ctx context.Context, strategyID string) error {
 		return ErrSenAWGRunning
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	w.mu.Lock()
 	if w.status.State == StateStarting || w.status.State == StateStopping {
 		w.mu.Unlock()
 		return ErrBusy
 	}
-	prevCmd, prevJob, prevDone := w.cmd, w.job, w.done
-	w.cmd, w.job, w.done = nil, 0, nil
+	prevProc, prevJob, prevDone := w.proc, w.job, w.done
+	w.proc, w.job, w.done = nil, 0, nil
 	w.stopping = true
 
 	w.status.State = StateStarting
@@ -126,29 +130,21 @@ func (w *Winws2) Start(ctx context.Context, strategyID string) error {
 	w.status.Error = ""
 	w.status.StartedAt = nil
 	w.status.EnginePID = 0
-	if prevCmd != nil {
+	if prevProc != nil {
 		w.emitLogLocked("stopping previous winws2 process")
 	}
 	w.emitStateLocked()
 	w.mu.Unlock()
 
-	if prevCmd != nil {
-		w.terminate(prevCmd, prevJob)
+	if prevProc != nil {
+		w.terminate(prevProc, prevJob)
 		waitClosed(prevDone, winws2StopTimeout)
 		closeIfValid(prevJob)
 	}
 
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir = binDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: windows.CREATE_NO_WINDOW,
-	}
 	writer := &logWriter{emit: w.appendLog}
-	cmd.Stdout = writer
-	cmd.Stderr = writer
-
-	if err := cmd.Start(); err != nil {
+	proc, err := startWinws2(exe, args, binDir, writer, helperIsWindowsService())
+	if err != nil {
 		w.mu.Lock()
 		w.stopping = false
 		w.status.State = StateError
@@ -159,24 +155,37 @@ func (w *Winws2) Start(ctx context.Context, strategyID string) error {
 		return fmt.Errorf("start winws2: %w", err)
 	}
 
-	job := assignJob(cmd.Process.Pid)
+	job := assignJob(proc.pid)
 	done := make(chan struct{})
 
 	w.mu.Lock()
-	w.cmd = cmd
+	w.proc = proc
 	w.job = job
 	w.done = done
 	w.stopping = false
 	now := time.Now()
 	w.status.State = StateOn
 	w.status.StartedAt = &now
-	w.status.EnginePID = cmd.Process.Pid
+	w.status.EnginePID = proc.pid
 	w.status.Error = ""
-	w.emitLogLocked(fmt.Sprintf("winws2 is on with strategy %s (pid %d)", strategy.Name, cmd.Process.Pid))
+	w.emitLogLocked(fmt.Sprintf("winws2 is on with strategy %s (pid %d)", strategy.Name, proc.pid))
 	w.emitStateLocked()
 	w.mu.Unlock()
 
-	go w.wait(cmd, done)
+	go w.wait(proc, done)
+	// Cancelling the start context (helper shutdown, probe abort) stops the
+	// engine, as the previous exec.CommandContext did.
+	if ctx.Done() != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				stopCtx, cancel := context.WithTimeout(context.Background(), winws2StopTimeout)
+				_ = w.Stop(stopCtx)
+				cancel()
+			case <-done:
+			}
+		}()
+	}
 	return nil
 }
 
@@ -188,7 +197,7 @@ func (w *Winws2) Stop(ctx context.Context) error {
 		w.mu.Unlock()
 		return ErrBusy
 	}
-	if w.cmd == nil {
+	if w.proc == nil {
 		w.stopping = false
 		w.status.State = StateOff
 		w.status.EnginePID = 0
@@ -200,12 +209,12 @@ func (w *Winws2) Stop(ctx context.Context) error {
 	}
 	w.status.State = StateStopping
 	w.stopping = true
-	cmd, job, done := w.cmd, w.job, w.done
+	proc, job, done := w.proc, w.job, w.done
 	w.emitLogLocked("stopping winws2")
 	w.emitStateLocked()
 	w.mu.Unlock()
 
-	w.terminate(cmd, job)
+	w.terminate(proc, job)
 	waitClosed(done, winws2StopTimeout)
 
 	w.mu.Lock()
@@ -276,16 +285,19 @@ func (w *Winws2) SetGameFilter(settings contract.GameFilterSettings) error {
 }
 
 // wait reaps the process and reports an unexpected exit.
-func (w *Winws2) wait(cmd *exec.Cmd, done chan struct{}) {
-	err := cmd.Wait()
+func (w *Winws2) wait(proc *winws2Process, done chan struct{}) {
+	_, _ = windows.WaitForSingleObject(proc.proc, windows.INFINITE)
+	var code uint32
+	_ = windows.GetExitCodeProcess(proc.proc, &code)
+	_ = windows.CloseHandle(proc.proc)
 	close(done)
 
 	w.mu.Lock()
-	if w.cmd != cmd {
+	if w.proc != proc {
 		w.mu.Unlock()
 		return
 	}
-	w.cmd = nil
+	w.proc = nil
 	job := w.job
 	w.job = 0
 	stoppedByUser := w.stopping || w.status.State == StateStopping
@@ -298,9 +310,11 @@ func (w *Winws2) wait(cmd *exec.Cmd, done chan struct{}) {
 	w.status.State = StateError
 	w.status.EnginePID = 0
 	w.status.StartedAt = nil
-	exit := "exit status unknown"
-	if err != nil {
-		exit = err.Error()
+	exit := fmt.Sprintf("exit status %d", code)
+	if code == 0xC0000142 {
+		// STATUS_DLL_INIT_FAILED: the loader kills the process before
+		// winws2's own code runs, so there is no output at all.
+		exit += " (STATUS_DLL_INIT_FAILED)"
 	}
 	last := w.lastLog
 	if last == "" {
@@ -331,20 +345,20 @@ func (w *Winws2) startFailed(err error) {
 }
 
 // terminate kills the whole process tree, preferring the job object.
-func (w *Winws2) terminate(cmd *exec.Cmd, job windows.Handle) {
+func (w *Winws2) terminate(proc *winws2Process, job windows.Handle) {
 	if job != 0 {
 		if err := windows.TerminateJobObject(job, 1); err == nil {
 			return
 		}
 	}
-	if cmd == nil || cmd.Process == nil {
+	if proc == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), winws2StopTimeout)
 	defer cancel()
 	// taskkill is a console executable: without CREATE_NO_WINDOW it flashes a
 	// console window over the app every time the fallback path stops winws2.
-	kill := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+	kill := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.pid))
 	kill.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW,
@@ -398,6 +412,12 @@ func waitClosed(done <-chan struct{}, timeout time.Duration) {
 func (w *Winws2) appendLog(line string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Only winws2's own output feeds lastLog: the status lines this package
+	// emits ("winws2 is on ...") must never masquerade as the child's last
+	// words when it dies before printing anything.
+	if trimmed := strings.TrimSpace(strings.TrimRight(line, "\r\n")); trimmed != "" {
+		w.lastLog = trimmed
+	}
 	w.appendLogLocked(line)
 }
 
@@ -412,7 +432,6 @@ func (w *Winws2) appendLogLocked(line string) {
 	if len(w.logs) > winws2LogLimit {
 		w.logs = w.logs[len(w.logs)-winws2LogLimit:]
 	}
-	w.lastLog = line
 	if w.observer != nil {
 		w.observer.EngineLog(entry)
 	}

@@ -26,6 +26,10 @@ type Dispatch struct {
 	Probe *ProbeRunner
 	// Shutdown stops the helper process after the shutdown response is sent.
 	Shutdown func()
+	// RefuseShutdown makes CmdShutdown fail instead of acknowledging it. The
+	// Windows service sets it so quitting the GUI cannot stop the helper (and
+	// with it the bypass): only the SCM or an elevated setup does.
+	RefuseShutdown bool
 
 	mu      sync.Mutex
 	subs    map[int]chan contract.Push
@@ -269,6 +273,10 @@ func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Re
 		return contract.Response{Seq: req.Seq, OK: true, Status: d.status()}
 
 	case contract.CmdShutdown:
+		if d.RefuseShutdown {
+			return contract.NewError(contract.CodeNoAccess,
+				"служба SenBoost Helper не останавливается из приложения").Response(req.Seq)
+		}
 		return contract.Response{Seq: req.Seq, OK: true, Status: d.status()}
 
 	default:

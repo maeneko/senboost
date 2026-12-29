@@ -109,6 +109,34 @@ export function setupError(raw: string | undefined): string {
   return SETUP_FALLBACK
 }
 
+export const SERVICE_REMOVE_FALLBACK = 'Не удалось удалить службу. Попробуйте ещё раз.'
+export const SERVICE_INSTALL_FALLBACK = 'Не удалось установить службу. Попробуйте ещё раз.'
+export const SERVICE_ENABLE_FALLBACK = 'Не удалось включить службу. Попробуйте ещё раз.'
+export const SERVICE_DISABLE_FALLBACK = 'Не удалось выключить службу. Попробуйте ещё раз.'
+
+/* Windows ShellExecute with «runas» reports a dismissed UAC prompt as errno
+   1223, whose Go text is this English sentence. */
+const UAC_CANCELLED = /operation (?:was )?cancel+ed by the user|ERROR_CANCELLED|\b1223\b/i
+
+/* Removing or installing the Windows service runs an elevated helper command.
+   A human Russian phrase from the service passes through; a cancelled UAC
+   prompt gets the caller's plain phrase (`cancelled`); transport details and
+   raw English output stay in the log and the person sees the fallback. */
+export function serviceError(raw: string | undefined, fallback: string, cancelled = ''): string {
+  const original = (raw ?? '').trim()
+  if (original && UAC_CANCELLED.test(original)) {
+    console.warn('[senboost] service error (log only):', original)
+    return cancelled || fallback
+  }
+  const text = humanError(original, fallback).trim()
+  if (!text) return fallback
+  if (!/[а-яё]/i.test(text)) {
+    console.warn('[senboost] service error (log only):', original)
+    return fallback
+  }
+  return text
+}
+
 /** Elapsed time since the engine started, HH:MM:SS; '—' without a valid start. */
 export function formatElapsed(iso?: string, now: number = Date.now()): string {
   if (!iso) return '—'

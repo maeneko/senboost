@@ -50,20 +50,6 @@ fs.cpSync(zapret2, path.join(stage, 'assets', 'zapret2', 'win'), {
   dereference: true,
 })
 
-// Optional version marker for the installer/logs.
-const versionFile = path.join(root, 'build', 'windows', 'info.json')
-if (fs.existsSync(versionFile)) {
-  try {
-    const info = JSON.parse(fs.readFileSync(versionFile, 'utf8'))
-    const productVersion = info.productVersion ?? info.fixed?.product_version
-    if (productVersion) {
-      fs.writeFileSync(path.join(stage, 'VERSION'), `${productVersion}\n`)
-    }
-  } catch (err) {
-    console.warn(`stage-windows: could not read ${versionFile}: ${err.message}`)
-  }
-}
-
 function walk(dir, depth = 0, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const full = path.join(dir, entry.name)

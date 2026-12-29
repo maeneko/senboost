@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,7 +27,7 @@ import (
 )
 
 // Version is the application version reported to the UI and installer.
-const Version = "1.1.0"
+const Version = "1.1.1"
 
 // uniqueIDHome is shared by the installed app and the standalone installer, so
 // launching setup while the app is open hands over to the running window.
@@ -53,6 +54,9 @@ func init() {
 type runOptions struct {
 	hidden bool
 	setup  bool
+	// installerDir is the folder holding the setup file (SFX --installer-dir):
+	// a first install writes installer.log there instead of the fresh target.
+	installerDir string
 }
 
 type runtime struct {
@@ -154,6 +158,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		Version:           Version,
 		SetupMode:         opts.setup,
 		TrayAvailable:     trayAvailable,
+		InstallerDir:      opts.installerDir,
 		SetupModeLive:     func() bool { return rt.setupMode.Load() },
 		TrayAvailableLive: func() bool { return rt.trayAvailable.Load() },
 		EnterApp:          func() error { return rt.enterApp() },
@@ -199,7 +204,15 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		if exe, err := os.Executable(); err == nil {
 			singleData["payloadDir"] = filepath.Dir(exe)
 		}
+		if opts.installerDir != "" {
+			singleData["installerDir"] = opts.installerDir
+		}
 		singleExitCode = setupHandoffExitCode
+	} else {
+		// Windows draws the native title bar inside the outer window: 560
+		// outer gives the designed 520px client height. It is also the
+		// minimum height at which Settings fits at 360px width.
+		height = 560
 	}
 
 	setupService := services.NewSetupService(deps)
@@ -251,7 +264,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		}
 	})
 
-	minWidth, minHeight := 360, 470
+	minWidth, minHeight := 360, 560
 	if opts.setup {
 		minWidth, minHeight = width, height
 	}
@@ -411,7 +424,8 @@ func (r *runtime) enterApp() error {
 	if r.window != nil {
 		r.window.SetTitle("SenBoost")
 		r.window.SetResizable(true)
-		r.window.SetMinSize(360, 470)
+		r.window.SetMinSize(360, 560)
+		r.window.SetSize(520, 560)
 	}
 	log.Printf("senboost: setup window switched to the main app")
 	return nil
@@ -465,9 +479,38 @@ func (r *runtime) handleSecondInstance(data application.SecondInstanceData) {
 				log.Printf("senboost: setup payload ready at %s", payloadDir)
 			}
 		}
+		// The installer's folder (Downloads etc.) for a first-install log.
+		installerDir := data.AdditionalData["installerDir"]
+		if installerDir == "" {
+			installerDir = installerDirFromArgs(data.Args)
+		}
+		if installerDir != "" && r.setupService != nil {
+			r.setupService.SetInstallerDir(installerDir)
+		}
 		log.Printf("senboost: switching the running app to setup mode")
 		r.app.Event.Emit(contract.EventOpenSetup)
 	}
+}
+
+// installerDirFromArgs extracts --installer-dir from a second instance's
+// command line, either "--installer-dir DIR" or "--installer-dir=DIR".
+func installerDirFromArgs(args []string) string {
+	for i, arg := range args {
+		if i == 0 {
+			continue
+		}
+		switch {
+		case arg == "--installer-dir" || arg == "-installer-dir":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+		case strings.HasPrefix(arg, "--installer-dir="):
+			return strings.TrimPrefix(arg, "--installer-dir=")
+		case strings.HasPrefix(arg, "-installer-dir="):
+			return strings.TrimPrefix(arg, "-installer-dir=")
+		}
+	}
+	return ""
 }
 
 func (r *runtime) toggleWindow() {

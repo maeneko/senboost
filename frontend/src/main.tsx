@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import React from 'react'
+import React, { Component } from 'react'
 import ReactDOM from 'react-dom/client'
 import { Events } from '@wailsio/runtime'
 import App from './App'
@@ -212,6 +212,52 @@ function Root() {
   )
 }
 
+/* An unexpected render error used to unmount the whole tree and leave a blank
+   white window. Show what happened and offer a reload instead: the Go side
+   (engine, helper link) keeps running while the page reloads. */
+class CrashScreen extends Component<{ children: React.ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: Error): { error: Error | null } {
+    return { error }
+  }
+
+  componentDidCatch(error: Error): void {
+    console.error('[senboost] ui crashed:', error)
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <main className="screen" style={{ padding: 24, gap: 12 }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 500 }}>Что-то пошло не так</h1>
+        <p style={{ margin: 0, fontSize: 14, lineHeight: 1.45 }}>
+          Интерфейс неожиданно завершился с ошибкой. Перезагрузите окно — обход и служба продолжат работу.
+        </p>
+        <pre
+          style={{
+            margin: 0,
+            fontSize: 12,
+            lineHeight: 1.4,
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+          }}
+        >
+          {String(this.state.error?.message || this.state.error)}
+        </pre>
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ alignSelf: 'flex-start' }}
+          onClick={() => window.location.reload()}
+        >
+          Перезагрузить окно
+        </button>
+      </main>
+    )
+  }
+}
+
 const root = ReactDOM.createRoot(document.getElementById('root') as HTMLElement)
 
 // index.html opens the app; setup.html opens the installer, which hands over
@@ -219,6 +265,8 @@ const root = ReactDOM.createRoot(document.getElementById('root') as HTMLElement)
 // setup turns this same window into setup maintenance and back in place.
 root.render(
   <React.StrictMode>
-    <Root />
+    <CrashScreen>
+      <Root />
+    </CrashScreen>
   </React.StrictMode>,
 )

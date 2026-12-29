@@ -2,9 +2,11 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1099,6 +1101,104 @@ func TestProbeRunnerSenAWGRestartsPreviousWhenWasRunning(t *testing.T) {
 	})
 }
 
+func TestProbeRunnerDonePersistsRecommendedStrategy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine.json")
+	cfg, err := config.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetStrategy("prev"); err != nil {
+		t.Fatal(err)
+	}
+	eng := newFakeProbeEngine()
+	suite := suiteByStrategy(2, eng, map[string][]contract.ProbeCheckResult{
+		"a": checks([]bool{true, false}, nil),
+		"b": checks([]bool{true, true}, nil),
+		"c": checks([]bool{true, false}, nil),
+	})
+	runner, _ := newProbeTestRunner(t, eng, cfg, threeStrategies, suite)
+	if _, err := runner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	final := waitProbeDone(t, runner)
+	if final.Status != contract.ProbeDone || !final.Applied || final.BestStrategyID != "b" {
+		t.Fatalf("final = %+v", final)
+	}
+	if got := cfg.Get().RecommendedStrategyID; got != "b" {
+		t.Fatalf("recommended = %q, want b", got)
+	}
+	reloaded, err := config.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get().RecommendedStrategyID; got != "b" {
+		t.Fatalf("reloaded recommended = %q, want b", got)
+	}
+	if got := reloaded.Get().StrategyID; got != "b" {
+		t.Fatalf("reloaded strategy = %q, want b", got)
+	}
+}
+
+func TestProbeRunnerAllZeroClearsRecommendedStrategy(t *testing.T) {
+	cfg := openProbeConfig(t, "prev")
+	if err := cfg.SetRecommendedStrategy("c"); err != nil {
+		t.Fatal(err)
+	}
+	eng := newFakeProbeEngine()
+	suite := suiteByStrategy(2, eng, map[string][]contract.ProbeCheckResult{
+		"a": checks([]bool{false, false}, nil),
+		"b": checks([]bool{false, false}, nil),
+	})
+	runner, _ := newProbeTestRunner(t, eng, cfg, []ProbeStrategy{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}}, suite)
+	if _, err := runner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	final := waitProbeDone(t, runner)
+	if final.Status != contract.ProbeDone || final.Applied {
+		t.Fatalf("final = %+v, want done without apply", final)
+	}
+	if got := cfg.Get().RecommendedStrategyID; got != "" {
+		t.Fatalf("recommended = %q, want cleared", got)
+	}
+	if got := cfg.Get().StrategyID; got != "prev" {
+		t.Fatalf("strategy = %q, want prev", got)
+	}
+}
+
+func TestProbeRunnerCancelKeepsRecommendedStrategy(t *testing.T) {
+	cfg := openProbeConfig(t, "prev")
+	if err := cfg.SetRecommendedStrategy("b"); err != nil {
+		t.Fatal(err)
+	}
+	eng := newFakeProbeEngine()
+	entered := make(chan struct{})
+	var once sync.Once
+	suite := &fakeProbeSuite{count: 2, run: func(ctx context.Context) []contract.ProbeCheckResult {
+		once.Do(func() { close(entered) })
+		<-ctx.Done()
+		return checks([]bool{true, true}, nil)
+	}}
+	runner, _ := newProbeTestRunner(t, eng, cfg, []ProbeStrategy{{ID: "a", Name: "A"}}, suite)
+	if _, err := runner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe never reached the suite")
+	}
+	if _, err := runner.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	final := waitProbeDone(t, runner)
+	if final.Status != contract.ProbeCancelled {
+		t.Fatalf("final status = %q, want cancelled", final.Status)
+	}
+	if got := cfg.Get().RecommendedStrategyID; got != "b" {
+		t.Fatalf("recommended = %q, want unchanged b", got)
+	}
+}
+
 func TestProbeRunnerStopErrorRecorded(t *testing.T) {
 	cfg := openProbeConfig(t, "prev")
 	eng := newFakeProbeEngine()
@@ -1124,5 +1224,53 @@ func TestProbeRunnerStopErrorRecorded(t *testing.T) {
 	res := final.Results[0]
 	if res.Score != 1 || res.Total != 1 || res.Error != "stop failed" {
 		t.Fatalf("result = %+v, want score 1 with stop error", res)
+	}
+}
+
+// A strategy that fails to start has no checks. The snapshot broadcast to the
+// UI is a clone, and the clone used to turn its empty Checks slice into a nil
+// one, which JSON encodes as "checks": null. The UI then crashed on
+// result.checks.filter() and went blank, so the clone must keep an array.
+func TestProbeSnapshotChecksEncodeAsArray(t *testing.T) {
+	cfg := openProbeConfig(t, "prev")
+	eng := newFakeProbeEngine()
+	eng.startErr["b"] = errors.New("движок занят")
+	suite := suiteByStrategy(3, eng, map[string][]contract.ProbeCheckResult{
+		"a": checks([]bool{true, true, true}, nil),
+		"c": checks([]bool{true, false, true}, nil),
+	})
+	runner, rec := newProbeTestRunner(t, eng, cfg, threeStrategies, suite)
+	if _, err := runner.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	final := waitProbeDone(t, runner)
+	if final.Status != contract.ProbeDone || len(final.Results) != 3 {
+		t.Fatalf("final = %+v", final)
+	}
+	if final.Results[1].Started || final.Results[1].Error == "" {
+		t.Fatalf("second result should have failed to start: %+v", final.Results[1])
+	}
+	for _, res := range final.Results {
+		if res.Checks == nil {
+			t.Fatalf("result %q has nil Checks after clone", res.StrategyID)
+		}
+	}
+	data, err := json.Marshal(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"checks":null`) {
+		t.Fatalf("snapshot JSON has null checks: %s", data)
+	}
+	if !strings.Contains(string(data), `"checks":[]`) {
+		t.Fatalf("snapshot JSON has no empty checks array: %s", data)
+	}
+	// Every state broadcast during the run must be safe for the same UI too.
+	for _, snap := range rec.all() {
+		for _, res := range snap.Results {
+			if res.Checks == nil {
+				t.Fatalf("broadcast snapshot %q (%s) has nil Checks: %+v", snap.Status, res.StrategyID, res)
+			}
+		}
 	}
 }

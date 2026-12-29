@@ -26,7 +26,7 @@ import type {
 import { checkPortRange, normalizeRange } from '../../lib/game-filter'
 import { STRATEGIES } from '../fixtures'
 import { installLabBridge, publishSnapshot, type LabController } from '../bridge'
-import type { LabProbeCommand, LabUpdateCommand } from '../protocol'
+import type { LabProbeCommand, LabServiceCommand, LabUpdateCommand } from '../protocol'
 import { Events } from './runtime'
 
 const ENGINE_HUMAN_ERROR = 'Обход не запустился: движок завершился с ошибкой.'
@@ -51,6 +51,15 @@ interface LabState {
   setupFail: boolean
   uninstallFail: boolean
   installed: boolean
+  /* Windows service scenario, mirroring the SCM probe in UninstallInfo:
+     installed / running / autoStart, whether the platform has the service at
+     all (false only with `?service=off`, the non-Windows case), and the lab
+     injector that makes the next service action fail (UAC cancelled). */
+  serviceSupported: boolean
+  serviceInstalled: boolean
+  serviceRunning: boolean
+  serviceAutoStart: boolean
+  serviceFail: boolean
   senawgRunning: boolean
   update: UpdateState
   probe: ProbeState
@@ -58,7 +67,7 @@ interface LabState {
 
 type UpdateScenario = 'uptodate' | 'available' | 'nobuild' | 'error'
 
-const UPDATE_CURRENT = '1.1.0'
+const UPDATE_CURRENT = '1.1.1'
 const UPDATE_NEXT = '1.2.0'
 const UPDATE_ASSET = 'SenBoost-Setup.exe'
 const UPDATE_ASSET_SIZE = 5_870_000
@@ -72,9 +81,9 @@ const PROBE_BUSY_LAB = 'BUSY: Идёт подбор стратегии — до�
 const LAB_AUTO_UPDATE_KEY = 'senboost-lab-auto-update'
 
 /* Version the mock app reports (AppService.Version and update.current).
-   Starts at 1.1.0; when the lab's setup install of an update finishes it
+   Starts at 1.1.1; when the lab's setup install of an update finishes it
    becomes 1.2.0, and every lab «Состояние обновления» scenario button resets
-   it to 1.1.0. */
+   it to 1.1.1. */
 let appVersion = UPDATE_CURRENT
 
 /* Packages of the mock updater: Check maps the scenario to a result, the
@@ -149,6 +158,124 @@ function rememberInstalled(installed: boolean): void {
   } catch {
     /* Storage unavailable: the in-memory state still holds for this page. */
   }
+}
+
+const SERVICE_KEY = 'senboost-lab-service'
+
+/*
+ * The helper service is a fact about the machine, so the lab keeps one of five
+ * scenarios (the same five states the app derives from UninstallInfo):
+ *   active   — installed, running, starts with Windows (default);
+ *   manual   — installed and running, but the start type is not automatic;
+ *   stopped  — installed and set to automatic, not running right now;
+ *   disabled — installed, not running, start type disabled (the state
+ *              DisableService produces when the Settings switch is turned off);
+ *   missing  — not registered.
+ * It is kept in sessionStorage across iframe loads; `?service=…` seeds a
+ * direct page: `0`/`missing`/`removed`, `disabled`, `stopped`,
+ * `manual`/`no-autostart`, `1`/`active`/`installed`, and `off` for the
+ * non-Windows case where the app shows neither the Home badge nor the
+ * Settings row.
+ */
+function parseServiceValue(raw: string | null): LabServiceCommand | 'off' | null {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'active':
+    case 'installed':
+    case '1':
+      return 'active'
+    case 'manual':
+    case 'no-autostart':
+      return 'manual'
+    case 'stopped':
+      return 'stopped'
+    case 'disabled':
+    case 'off-by-user':
+      return 'disabled'
+    case 'missing':
+    case 'removed':
+    case '0':
+      return 'missing'
+    case 'off':
+    case 'unsupported':
+      return 'off'
+    default:
+      return null
+  }
+}
+
+function initialService(): { supported: boolean; scenario: LabServiceCommand } {
+  if (typeof window === 'undefined') return { supported: true, scenario: 'active' }
+  let raw: string | null = null
+  try {
+    raw = window.sessionStorage.getItem(SERVICE_KEY)
+  } catch {
+    /* Storage unavailable: fall through to the query or the default. */
+  }
+  if (!raw) raw = new URLSearchParams(window.location.search).get('service')
+  const parsed = parseServiceValue(raw)
+  if (parsed === 'off') return { supported: false, scenario: 'active' }
+  return { supported: true, scenario: parsed ?? 'active' }
+}
+
+function rememberService(scenario: LabServiceCommand): void {
+  try {
+    window.sessionStorage.setItem(SERVICE_KEY, scenario)
+  } catch {
+    /* Storage unavailable: the in-memory state still holds for this page. */
+  }
+}
+
+/* Writes a scenario into the in-memory snapshot fields. */
+function applyServiceScenario(scenario: LabServiceCommand): void {
+  state.serviceInstalled = scenario !== 'missing'
+  state.serviceRunning = scenario === 'active' || scenario === 'manual'
+  state.serviceAutoStart = scenario === 'active' || scenario === 'stopped'
+}
+
+function currentServiceScenario(): LabServiceCommand {
+  if (!state.serviceInstalled) return 'missing'
+  if (state.serviceRunning) return state.serviceAutoStart ? 'active' : 'manual'
+  return state.serviceAutoStart ? 'stopped' : 'disabled'
+}
+
+/* UninstallInfo re-reads the stored scenario on every probe, so a change made
+   outside the app (sessionStorage written by another script — the lab's stand
+   in for someone stopping or removing the service in Windows Services) shows
+   up on the app's next 5-second poll without any lab event. */
+function adoptStoredService(): LabServiceCommand | null {
+  let raw: string | null = null
+  try {
+    raw = window.sessionStorage.getItem(SERVICE_KEY)
+  } catch {
+    return null
+  }
+  const parsed = parseServiceValue(raw)
+  if (!parsed || parsed === 'off') return null
+  if (parsed === currentServiceScenario()) return null
+  applyServiceScenario(parsed)
+  return parsed
+}
+
+/* `?lab=1&serviceFail=1` seeds the failure injector (the panel checkbox flips
+   it at runtime): both RemoveService and InstallService reject the way a
+   cancelled UAC prompt does, without touching the installed flag. */
+function initialServiceFail(): boolean {
+  if (typeof window === 'undefined') return false
+  return new URLSearchParams(window.location.search).get('serviceFail') === '1'
+}
+
+const SERVICE_DELAY = 300
+/* What `windows.ShellExecute` returns when the UAC prompt is dismissed; the
+   real backend rejects with the same English text and the screen maps it to
+   «Права администратора не подтверждены…». */
+const SERVICE_UAC_CANCELLED = 'The operation was canceled by the user.'
+/* Journal wording for the lab scenario flips and external changes. */
+const SERVICE_SCENARIO_LABEL: Record<LabServiceCommand, string> = {
+  active: 'активна (автозапуск)',
+  manual: 'без автозапуска',
+  stopped: 'остановлена (автозапуск)',
+  disabled: 'выключена',
+  missing: 'не установлена',
 }
 
 /* ── Auto strategy probe mock ──
@@ -229,6 +356,50 @@ function probeResultFor(index: number, allowPerfect = true): ProbeStrategyResult
   }
 }
 
+/* Planted «long»: a finished run whose results carry the awkward texts a real
+   helper can send — a long strategy name with an unbroken token, a long check
+   label, a long detail with a URL, a strategy-level error — next to a normal
+   strategy, so the dialog's wrapping can be checked at every width. */
+function longProbeResults(): ProbeStrategyResult[] {
+  const url =
+    'https://example.com/diagnostics/very/long/path/without/spaces/0123456789abcdefghijklmnopqrstuvwxyz'
+  const token = 'very-long-unbroken-identifier-0123456789abcdefghijklmnopqrstuvwxyz'
+  return [
+    {
+      strategyId: 'long-text',
+      name: `FAKE TLS AUTO ALT — экспериментальная стратегия с очень длинным названием ${token}`,
+      started: true,
+      score: 3,
+      total: 6,
+      checks: [
+        { id: 'tls-youtube', class: 'tls', label: 'TLS · YouTube', ok: true, latencyMs: 1320 },
+        {
+          id: 'tls-discord',
+          class: 'tls',
+          label: 'TLS · Очень длинная проверка соединения с видеохостингом Discord',
+          ok: false,
+          latencyMs: 2300,
+          detail: `dial tcp: connect: connection refused · ${url}`,
+        },
+        { id: 'tls-cloudflare', class: 'tls', label: 'TLS · Cloudflare', ok: true, latencyMs: 154 },
+        { id: 'http-discord', class: 'http', label: 'HTTP · Discord', ok: true, latencyMs: 166 },
+        { id: 'quic-youtube', class: 'quic', label: 'QUIC · YouTube', ok: false, detail: 'нет ответа' },
+        { id: 'stun', class: 'stun', label: 'STUN · Discord Voice', ok: false, skipped: true },
+      ],
+      error: `Не удалось проверить все узлы: ${token} — ${url}`,
+    },
+    {
+      strategyId: 'alt2',
+      name: token,
+      started: true,
+      score: 0,
+      total: 6,
+      checks: probeChecksFor(1, true).map((check) => ({ ...check, ok: false, skipped: false, latencyMs: undefined, detail: 'нет ответа' })),
+    },
+    { ...probeResultFor(0), strategyId: 'alt', name: 'ALT' },
+  ]
+}
+
 /* Same order as the Go runner: highest score, then lower average latency of
    the passed checks, then catalog order. */
 function probeAvgLatency(result: ProbeStrategyResult): number {
@@ -256,11 +427,14 @@ function probeCopy(): ProbeState {
     ...state.probe,
     results: (state.probe.results ?? []).map((item) => ({
       ...item,
-      checks: (item.checks ?? []).map((check) => ({ ...check })),
+      /* Mirror the Go JSON: a strategy that never started has "checks": null,
+         not [], because a nil slice encodes as null on the wire. */
+      checks: item.checks == null ? (null as unknown as typeof item.checks) : item.checks.map((check) => ({ ...check })),
     })),
   }
 }
 
+const initialServiceValue = initialService()
 const state: LabState = {
   engine: {
     state: 'off',
@@ -273,7 +447,7 @@ const state: LabState = {
   link: {
     connected: true,
     addr: SOCKET,
-    helperVersion: '1.1.0',
+    helperVersion: '1.1.1',
     helperPid: 4210,
   },
   logs: [
@@ -285,6 +459,11 @@ const state: LabState = {
   setupFail: false,
   uninstallFail: false,
   installed: initialInstalled(),
+  serviceSupported: initialServiceValue.supported,
+  serviceInstalled: initialServiceValue.scenario !== 'missing',
+  serviceRunning: initialServiceValue.scenario === 'active' || initialServiceValue.scenario === 'manual',
+  serviceAutoStart: initialServiceValue.scenario === 'active' || initialServiceValue.scenario === 'stopped',
+  serviceFail: initialServiceFail(),
   senawgRunning: false,
   update: {
     status: 'uptodate',
@@ -477,7 +656,7 @@ function startFakeDownload(): void {
 
 function setUpdateState(command: LabUpdateCommand): void {
   /* Every scenario button is a fresh lab world: the app is back on the base
-     install (1.1.0), and a pending automatic update start for the setup
+     install (1.1.1), and a pending automatic update start for the setup
      screen is dropped, so the available → «Обновить» → setup install cycle can
      be replayed. */
   appVersion = UPDATE_CURRENT
@@ -761,6 +940,35 @@ function setLabProbe(command: LabProbeCommand): void {
       pushLog('probe: lab → running (9 из 24, 2 из 6)')
       break
     }
+    case 'start-fail': {
+      /* A running run in which the first strategy failed to start: its result
+         carries no checks (null on the wire), like the helper's clone. */
+      const results = STRATEGIES.slice(0, PROBE_RUNNING_DONE).map((_, i) => probeResultFor(i))
+      if (results[0]) {
+        results[0] = {
+          ...results[0],
+          started: false,
+          score: 0,
+          error: 'движок не запустился',
+          checks: null as unknown as typeof results[0]['checks'],
+        }
+      }
+      const next = STRATEGIES[PROBE_RUNNING_DONE]
+      state.probe = {
+        status: 'running',
+        startedAt: now,
+        current: next?.id,
+        currentName: next?.name,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: 2,
+        checkTotal: PROBE_CHECK_TOTAL,
+        results,
+        wasRunning,
+      }
+      pushLog('probe: lab → start-fail (первая стратегия не запустилась)')
+      break
+    }
     case 'running-checks': {
       const results = STRATEGIES.slice(0, PROBE_RUNNING_CHECKS_DONE).map((_, i) => probeResultFor(i))
       const current = STRATEGIES[PROBE_RUNNING_CHECKS_DONE]
@@ -853,6 +1061,23 @@ function setLabProbe(command: LabProbeCommand): void {
       }
       pushLog('probe: lab → error')
       break
+    case 'long': {
+      const results = longProbeResults()
+      state.probe = {
+        status: 'done',
+        startedAt: now,
+        finishedAt: now,
+        completed: results.length,
+        total: PROBE_TOTAL,
+        checkCompleted: 0,
+        checkTotal: 0,
+        results,
+        applied: false,
+        wasRunning,
+      }
+      pushLog('probe: lab → long (длинные названия, ошибки и детали)')
+      break
+    }
     default:
       break
   }
@@ -947,7 +1172,7 @@ function setLink(connected: boolean): void {
     ? {
         connected: true,
         addr: SOCKET,
-        helperVersion: '1.1.0',
+        helperVersion: '1.1.1',
         helperPid: 4210,
       }
     : {
@@ -999,6 +1224,9 @@ function snapshot() {
     setupFail: state.setupFail,
     uninstallFail: state.uninstallFail,
     installed: state.installed,
+    service: currentServiceScenario(),
+    serviceSupported: state.serviceSupported,
+    serviceFail: state.serviceFail,
     senawgRunning: state.senawgRunning,
     update: updateCopy(),
     probe: probeCopy(),
@@ -1047,9 +1275,39 @@ const controller: LabController = {
     void Events.Emit('lab:installed-changed', { installed })
     publishSnapshot()
   },
+  setService(scenario) {
+    applyServiceScenario(scenario)
+    rememberService(scenario)
+    pushLog(`lab: служба → ${SERVICE_SCENARIO_LABEL[scenario]}`)
+    /* Same contract as lab:installed-changed: an open app (Home and Settings)
+       refreshes UninstallInfo in place instead of waiting for the next poll. */
+    void Events.Emit('lab:service-changed', { state: scenario })
+    publishSnapshot()
+  },
+  setServiceFail(enabled) {
+    state.serviceFail = enabled
+    pushLog(enabled ? 'service: инжектор ошибки включён' : 'service: инжектор ошибки выключен')
+    publishSnapshot()
+  },
   setSenawg(enabled) {
     state.senawgRunning = enabled
     pushLog(enabled ? 'senawg: приложение SenAWG запущено' : 'senawg: приложение SenAWG закрыто')
+    /* Mirrors the helper's VPN monitor (internal/helper/vpnmonitor.go): when
+       the SenAWG tunnel comes up while the bypass is running and no strategy
+       probe owns the engine, the helper stops the engine itself — state off,
+       startedAt and pid cleared, engine:state emitted, one journal line. The
+       Home card then shows the SenAWG conflict until the bypass is started
+       again with SenAWG closed; while a probe runs the monitor stays out of
+       the way (the probe has its own SenAWG abort path). */
+    if (enabled && state.engine.state === 'on' && state.probe.status !== 'running' && !probeRun) {
+      cancelTransition()
+      setEngine({ state: 'off', startedAt: undefined, enginePid: 0, error: undefined })
+      emitState()
+      pushLog('SenAWG VPN включён — обход выключен')
+    }
+    /* Lab only: lets the open app re-read SenAWG at once instead of waiting
+       for its 5-second poll (the real app learns about SenAWG only by poll). */
+    void Events.Emit('lab:senawg-changed', { enabled })
     publishSnapshot()
   },
   setUpdate(command) {
@@ -1069,7 +1327,7 @@ installLabBridge(controller)
 
 export const AppService = {
   Version(): Promise<string> {
-    /* Follows the simulated post-install restart (1.1.0 → 1.2.0). */
+    /* Follows the simulated post-install restart (1.1.1 → 1.2.0). */
     return Promise.resolve(appVersion)
   },
   TrayAvailable(): Promise<boolean> {
@@ -1200,7 +1458,7 @@ export const EngineService = {
       logs: state.logs.slice(-200),
       link: linkCopy(),
       socket: SOCKET,
-      helperVersion: '1.1.0',
+      helperVersion: '1.1.1',
     })
   },
   SenAWGRunning(): Promise<boolean> {
@@ -1433,6 +1691,10 @@ export const SetupService = {
       }
       state.installed = true
       rememberInstalled(true)
+      /* Installing SenBoost registers its service as well: a reinstall after
+         «Удалить службу» brings back an active service (running, autostart). */
+      applyServiceScenario('active')
+      rememberService('active')
       if (pendingVersion) completeUpdateInstall(pendingVersion)
       void Events.Emit('setup:progress', final)
       pushLog('setup: установка завершена')
@@ -1465,10 +1727,19 @@ export const SetupService = {
   },
   async UninstallInfo(): Promise<UninstallInfo> {
     await delay(120)
+    const adopted = adoptStoredService()
+    if (adopted) {
+      pushLog(`служба → ${SERVICE_SCENARIO_LABEL[adopted]} (изменение вне приложения, lab)`)
+      publishSnapshot()
+    }
     return {
       installed: state.installed,
       target: DEFAULT_SETUP_TARGET,
-      platform: 'darwin',
+      platform: state.serviceSupported ? 'win32' : 'darwin',
+      serviceSupported: state.serviceSupported,
+      serviceInstalled: state.serviceInstalled,
+      serviceRunning: state.serviceRunning,
+      serviceAutoStart: state.serviceAutoStart,
     }
   },
   /* Mirrors SetupService.Uninstall: progress goes through setup:progress, a
@@ -1534,6 +1805,8 @@ export const SetupService = {
       }
       state.installed = false
       rememberInstalled(false)
+      applyServiceScenario('missing')
+      rememberService('missing')
       void Events.Emit('setup:progress', final)
       pushLog('uninstall: SenBoost удалён')
       publishSnapshot()
@@ -1541,5 +1814,106 @@ export const SetupService = {
     } finally {
       uninstalling = false
     }
+  },
+  /* Removes only the SCM service (and its pipe user); the app files,
+     shortcuts, settings and the installed flag stay. Works from every
+     installed state, running or stopped, like unregisterService in the real
+     helper. With the failure injector it rejects like a cancelled UAC prompt
+     and leaves everything as it was. */
+  async RemoveService(): Promise<SetupProgress> {
+    pushLog('service: удаление службы (lab)')
+    publishSnapshot()
+    await delay(SERVICE_DELAY)
+    if (state.serviceFail) {
+      pushLog(`service: UAC cancelled (lab injector): ${SERVICE_UAC_CANCELLED}`)
+      publishSnapshot()
+      throw new Error(SERVICE_UAC_CANCELLED)
+    }
+    if (!state.serviceInstalled) throw new Error('Служба не установлена')
+    applyServiceScenario('missing')
+    rememberService('missing')
+    const final: SetupProgress = {
+      step: 'done',
+      percent: 100,
+      message: 'служба удалена',
+      done: true,
+    }
+    pushLog('служба удалена (lab)')
+    publishSnapshot()
+    return final
+  },
+  /* (Re)registers and starts the service from the installed helper: an absent
+     service becomes active (running + automatic start); a stopped or
+     manual-start service is re-registered the same way, as the real
+     InstallService does. */
+  async InstallService(): Promise<SetupProgress> {
+    pushLog('service: установка службы (lab)')
+    publishSnapshot()
+    await delay(SERVICE_DELAY)
+    if (state.serviceFail) {
+      pushLog(`service: UAC cancelled (lab injector): ${SERVICE_UAC_CANCELLED}`)
+      publishSnapshot()
+      throw new Error(SERVICE_UAC_CANCELLED)
+    }
+    applyServiceScenario('active')
+    rememberService('active')
+    const final: SetupProgress = {
+      step: 'done',
+      percent: 100,
+      message: 'служба установлена',
+      done: true,
+    }
+    pushLog('служба установлена (lab)')
+    publishSnapshot()
+    return final
+  },
+  /* Turns an installed service back on: automatic start + running now. Keeps
+     the registration (install flag stays true). */
+  async EnableService(): Promise<SetupProgress> {
+    pushLog('service: включение службы (lab)')
+    publishSnapshot()
+    await delay(SERVICE_DELAY)
+    if (state.serviceFail) {
+      pushLog(`service: UAC cancelled (lab injector): ${SERVICE_UAC_CANCELLED}`)
+      publishSnapshot()
+      throw new Error(SERVICE_UAC_CANCELLED)
+    }
+    if (!state.serviceInstalled) throw new Error('Служба не установлена')
+    applyServiceScenario('active')
+    rememberService('active')
+    const final: SetupProgress = {
+      step: 'done',
+      percent: 100,
+      message: 'служба включена',
+      done: true,
+    }
+    pushLog('служба включена (lab)')
+    publishSnapshot()
+    return final
+  },
+  /* Turns the service off: stops it and disables its start type. It stays
+     registered (installed true, running false, autoStart false), so it can be
+     switched back on or removed later. */
+  async DisableService(): Promise<SetupProgress> {
+    pushLog('service: выключение службы (lab)')
+    publishSnapshot()
+    await delay(SERVICE_DELAY)
+    if (state.serviceFail) {
+      pushLog(`service: UAC cancelled (lab injector): ${SERVICE_UAC_CANCELLED}`)
+      publishSnapshot()
+      throw new Error(SERVICE_UAC_CANCELLED)
+    }
+    if (!state.serviceInstalled) throw new Error('Служба не установлена')
+    applyServiceScenario('disabled')
+    rememberService('disabled')
+    const final: SetupProgress = {
+      step: 'done',
+      percent: 100,
+      message: 'служба выключена',
+      done: true,
+    }
+    pushLog('служба выключена (lab)')
+    publishSnapshot()
+    return final
   },
 }

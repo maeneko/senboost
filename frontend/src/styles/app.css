@@ -72,6 +72,20 @@ a:hover {
   outline: none;
 }
 
+/* ── Window column ──
+   The window is resizable (Windows lets it be stretched or maximized to
+   1920×1080 and beyond), so the content lives in one compact column of at
+   most 600px: header, screens and the removal screen share it, keeping the
+   brand and the header icons on the column edges. Nothing changes at the
+   default 520px width or the 360px minimum; the sides show the window surface
+   itself, so the column reads as a sheet on paper. Dialogs are portaled into
+   the body and centre themselves on the whole window instead. */
+.shell,
+.setup-shell {
+  max-width: 600px;
+  margin-inline: auto;
+}
+
 /* Visually hidden, still read aloud: the screen title for assistive tech. */
 .sr-only {
   position: absolute;
@@ -329,6 +343,75 @@ a:hover {
   font-size: var(--headline-small-size);
   line-height: var(--headline-small-line);
   font-weight: var(--weight-medium);
+}
+
+/* Status card head: the section eyebrow and the Windows service chip share
+   one line above the title. The chip is the compact status badge — status
+   roles' bg / fg / dot, 6px dot + 12/16 medium label, pill radius — so the
+   state is never colour alone and the label is the accessible name; the
+   title explains it on hover with its `title`. With the chip the row is 20px
+   and the title drops its 4px top margin; without it (non-Windows) the row is
+   the 16px eyebrow line and the margin is back: the title, the card and both
+   cards below keep their exact positions and 520×520 keeps its fit. */
+.status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--space-3);
+}
+
+.status-head .status-title {
+  flex: 0 0 100%;
+  margin-top: 0;
+}
+
+.status-head[data-service='none'] .status-title {
+  margin-top: var(--space-1);
+}
+
+.service-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-fg);
+  font-size: var(--label-medium-size);
+  line-height: var(--label-medium-line);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.service-chip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--shape-full);
+  background: var(--status-neutral-dot);
+}
+
+.service-chip[data-state='active'] {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-fg);
+}
+
+.service-chip[data-state='active']::before {
+  background: var(--status-ok-dot);
+}
+
+.service-chip[data-state='no-autostart'],
+.service-chip[data-state='stopped'] {
+  background: var(--status-warn-bg);
+  color: var(--status-warn-fg);
+}
+
+.service-chip[data-state='no-autostart']::before,
+.service-chip[data-state='stopped']::before {
+  background: var(--status-warn-dot);
 }
 
 .status-title[data-conflict='true'] {
@@ -935,34 +1018,43 @@ a:hover {
   padding: var(--space-2) 0;
 }
 
-/* Settings holds four switch rows in one card plus the version card. Row
-   padding is sized so the screen still fits 520×520; on a narrow window the
-   rows, the card air and the gap tighten a step further, which keeps the
-   version card in view at 360×560 without scrolling the screen. */
+/* Settings holds five rows in one card (three switches, Game Filter and the
+   Windows service) plus the version card. The spacing is sized so all five
+   rows, the card and the version card still fit 520×520 without scrolling the
+   screen; on a narrow window the rows, the card air and the gap tighten a step
+   further, which keeps the version card in view at 360×560 — even when the
+   Game Filter summary wraps to two lines. */
 /* .card is a flex column with a 16px gap, and the settings rows are its direct
    children; that gap sat all below a row's content and pushed the next row's
-   divider strip (its top border) down against the row beneath it (22px above
-   the strip, 7px below). Rows stack flush instead. The strip is centred on
-   what the eye sees, not on the line boxes: a title's ink starts ~5px inside
-   its 20px line box while a hint's ink ends ~1.5px above its 16px box, so the
-   row under a strip takes 8px top / 12px bottom (6/10 at 360) and the first/last
-   rows keep the original outer padding so the card edge air is unchanged.
-   Result: the strip sits 13–13.5px from the text ink above and below at 520,
-   11–11.5px at 360. */
+   divider strip (its top border) down against the row beneath it. Rows stack
+   flush instead. The strip is centred on what the eye sees, not on the line
+   boxes: a title's ink starts ~5px inside its 20px line box while a hint's ink
+   ends ~1.5px above its 16px box, so the row under a strip takes 6px top /
+   9px bottom (5px / 8px at 360) and the first/last rows keep 4px at the card
+   edge (card padding 14px top/bottom at 520, 12px at 360). */
 .settings-card {
   gap: 0;
 }
 
+.settings-screen {
+  gap: var(--space-3);
+}
+
+.settings-screen > .card {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
 .settings-screen .settings-row {
-  padding: 8px 0 12px;
+  padding: 6px 0 9px;
 }
 
 .settings-screen .settings-row:first-child {
-  padding-top: 6px;
+  padding-top: 4px;
 }
 
 .settings-screen .settings-row:last-child {
-  padding-bottom: 6px;
+  padding-bottom: 4px;
 }
 
 .settings-row + .settings-row {
@@ -1084,6 +1176,136 @@ a:hover {
   outline-offset: 2px;
 }
 
+/* Service action: the quiet text action keeps its box while an action runs.
+   The idle and busy labels share one grid cell and the hidden one reserves its
+   width, so «Удаляем…» / «Устанавливаем…» never change the row's width and
+   the summary beside it never rewraps mid-action. */
+.service-action {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+
+/* Service row summary: a 6px status dot — the same status-role dot the Home
+   chip uses — ahead of the live state word. The dot is decorative
+   (aria-hidden); the word carries the state, and the trailing note is the
+   part hidden at ≤ 420px. */
+.service-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.service-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--status-neutral-dot);
+}
+
+.service-summary[data-state='active'] .service-dot {
+  background: var(--status-ok-dot);
+}
+
+.service-summary[data-state='no-autostart'] .service-dot,
+.service-summary[data-state='stopped'] .service-dot {
+  background: var(--status-warn-dot);
+}
+
+.service-action-label {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+}
+
+.service-action-label[aria-hidden='true'] {
+  visibility: hidden;
+}
+
+/* Service controls when installed: the quiet 40px trash icon («Удалить
+   службу») sits left of the on/off switch, so the switch lines up with the
+   other switches of the card and the row keeps its 40px content height. The
+   trash is neutral ink at rest and turns danger on hover/press, like the
+   header trash. */
+.service-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.service-remove {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--on-surface-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.service-remove .icon {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .service-remove:not([aria-disabled='true']):hover {
+    background: color-mix(in srgb, var(--danger-text) calc(var(--state-hover) * 100%), transparent);
+    color: var(--danger-text);
+  }
+}
+
+.service-remove:not([aria-disabled='true']):active {
+  background: color-mix(in srgb, var(--danger-text) calc(var(--state-pressed) * 100%), transparent);
+  color: var(--danger-text);
+}
+
+.service-remove:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.service-remove[aria-disabled='true'] {
+  color: var(--disabled-content);
+  cursor: default;
+}
+
+/* The service switch while EnableService / DisableService runs keeps the
+   focus (aria-disabled instead of disabled), shows the working cursor and
+   the same muted look as a disabled toggle. */
+.toggle[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: progress;
+}
+
+/* Busy (aria-disabled, aria-busy) or disabled: muted ink, progress cursor and
+   no state layer; the button keeps the focus so a busy action never drops it
+   to the body. */
+.service-action[aria-disabled='true'],
+.service-action:disabled {
+  color: var(--disabled-content);
+  cursor: progress;
+}
+
+@media (hover: hover) {
+  .service-action[aria-disabled='true']:hover,
+  .service-action:disabled:hover {
+    background: transparent;
+  }
+}
+
+.service-action[aria-disabled='true']:active {
+  background: transparent;
+}
+
 /* ── Settings screen ── */
 
 /* Danger state layer: the same 8% hover as any action, in the danger colour
@@ -1192,6 +1414,100 @@ a:hover {
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-1);
+}
+
+/* ── Remove service question ──
+   The same compact modal as the uninstall question: scrim, surface-bright
+   card with the 28px dialog radius and a 1px outline, no shadow. It only asks
+   «Удалить службу?» — what stays (program, shortcuts, settings) and what the
+   absence of the service means; the removal itself runs from the confirm
+   button. */
+
+.service-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-extra-large);
+  background: var(--surface-bright);
+  color: var(--on-surface);
+  animation: modal-dialog-in var(--duration-short4) var(--ease-emphasized-decelerate) both;
+}
+
+.service-dialog:focus {
+  outline: none;
+}
+
+.service-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  animation: uninstall-step-in var(--motion-fast) var(--ease-emphasized-decelerate) both;
+}
+
+.service-title {
+  margin: 0;
+  font-size: var(--title-medium-size);
+  line-height: var(--title-medium-line);
+  font-weight: var(--weight-medium);
+}
+
+.service-text {
+  margin: 0;
+  font-size: var(--body-medium-size);
+  line-height: var(--body-medium-line);
+}
+
+/* What happens without the service: the quieter second line of the answer. */
+.service-note {
+  margin: 0;
+  color: var(--on-surface-muted);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+  text-wrap: pretty;
+}
+
+/* A failed removal (UAC cancelled, helper refused): one red line above the
+   actions — the same banner as a failed Game Filter apply. The service stays
+   installed, the dialog stays open and «Удалить службу» is ready to retry. */
+.service-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--shape-medium);
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+  font-size: var(--body-small-size);
+  line-height: var(--body-small-line);
+}
+
+.service-failure .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+/* While the elevated command runs the confirm button keeps the focus
+   (aria-disabled + aria-busy): it reads «Удаляем…», drops to the disabled
+   palette and ignores clicks. */
+.service-confirm[aria-disabled='true'] {
+  color: var(--disabled-content);
+  background: var(--disabled-container);
+  border-color: transparent;
+  cursor: progress;
+}
+
+@media (hover: hover) {
+  .service-confirm[aria-disabled='true']:hover {
+    background: var(--disabled-container);
+  }
 }
 
 @keyframes modal-scrim-in {
@@ -1382,21 +1698,34 @@ a:hover {
    and a body that scrolls inside. Each strategy is one block: the familiar
    compact overview (mark, name, score and the short check chips that used to
    sit in the list) on top, the detailed list with full labels, verdicts,
-   times and reasons right under it. */
+   times and reasons right under it.
+
+   Size is tied to the viewport, not to the grid row: the layer keeps 16px of
+   scrim air on every side (32px total), so the sheet is at most 460px tall
+   and never taller than the window minus those margins. dvh tracks the real
+   visible height when browser chrome or safe areas shrink it; the plain vh
+   rule is the fallback for engines without dvh. */
 .probe-results-dialog {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   width: min(480px, 100%);
-  height: min(460px, 100%);
-  max-height: 100%;
+  height: min(460px, calc(100vh - 32px));
+  max-height: calc(100vh - 32px);
   padding: var(--space-5) 0 0;
   border: 1px solid var(--outline-variant);
   border-radius: var(--shape-extra-large);
   background: var(--surface-bright);
   color: var(--on-surface);
   animation: modal-dialog-in var(--duration-short4) var(--ease-emphasized-decelerate) both;
+}
+
+@supports (height: 100dvh) {
+  .probe-results-dialog {
+    height: min(460px, calc(100dvh - 32px));
+    max-height: calc(100dvh - 32px);
+  }
 }
 
 .probe-results-dialog:focus {
@@ -1614,7 +1943,9 @@ a:hover {
 /* Overview chips: the short check chips that used to live in the list rows.
    They wrap over the full modal width, pass quietly and carry the error tone
    when a check failed; aria-hidden, because the detailed list below says the
-   same thing with full labels. */
+   same thing with full labels. A label longer than a narrow row wraps inside
+   the chip (two lines at most in practice) instead of being clipped with an
+   ellipsis, so a chip never hides part of a check name. */
 .probe-result-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1628,14 +1959,14 @@ a:hover {
   align-items: center;
   gap: 3px;
   max-width: 100%;
-  min-height: 18px;
-  padding: 0 6px;
+  min-height: 20px;
+  padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--surface-container-low);
   color: var(--on-surface);
   font-size: var(--body-small-size);
   line-height: var(--body-small-line);
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .probe-result-chip[data-state='fail'] {
@@ -1677,8 +2008,7 @@ a:hover {
 
 .probe-result-chip-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .probe-result-error {
@@ -1777,6 +2107,19 @@ a:hover {
   overflow-wrap: anywhere;
 }
 
+/* Verdict and time as one flex item: it stays with the label on a wide row
+   (pushed right by margin-left: auto) and, when the label's own text does not
+   fit beside it — a long narrow-window label — the whole pair wraps onto the
+   next line, right-aligned under the label, instead of squeezing the label
+   into a narrow column or leaving the time alone on a line. */
+.probe-result-check-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex: none;
+  margin-left: auto;
+}
+
 .probe-result-check-verdict {
   flex: none;
   color: var(--on-surface-muted);
@@ -1837,13 +2180,75 @@ a:hover {
   }
 }
 
+/* Short window (real Windows client heights: 520×480, 360×520, smaller):
+   the header, the dialog paddings and the item gaps tighten so the list gets
+   the room. Everything stays on the same layout; only the air shrinks. */
+@media (max-height: 500px) {
+  .probe-results-dialog {
+    gap: var(--space-2);
+    padding-top: var(--space-3);
+  }
+
+  .probe-results-head {
+    padding: 0 var(--space-4);
+  }
+
+  .probe-results-heading {
+    gap: 0;
+  }
+
+  .probe-results-body {
+    padding: 0 var(--space-4) var(--space-3);
+  }
+
+  .probe-result {
+    gap: 4px;
+    padding: var(--space-2) 0;
+  }
+
+  .probe-result:first-child {
+    padding-top: 0;
+  }
+
+  .probe-result-head {
+    gap: var(--space-2);
+  }
+
+  .probe-results-empty {
+    margin: var(--space-4) 0;
+  }
+}
+
+/* Very short window: the sheet takes the window minus an 8px air (the layer
+   gives up 8 of its 16px of padding), so as much of the list as possible is
+   visible while the scrim still frames it. */
+@media (max-height: 440px) {
+  .modal-layer {
+    padding: var(--space-2);
+  }
+
+  .probe-results-dialog {
+    height: min(460px, calc(100vh - 16px));
+    max-height: calc(100vh - 16px);
+  }
+
+  @supports (height: 100dvh) {
+    .probe-results-dialog {
+      height: min(460px, calc(100dvh - 16px));
+      max-height: calc(100dvh - 16px);
+    }
+  }
+}
+
 /* Reduced motion: the dialogs appear at once; every state stays visible. */
 @media (prefers-reduced-motion: reduce) {
   .modal-layer::before,
   .uninstall-dialog,
+  .service-dialog,
   .log-dialog,
   .probe-results-dialog,
-  .uninstall-body {
+  .uninstall-body,
+  .service-body {
     animation: none;
   }
 }
@@ -3323,6 +3728,7 @@ a:hover {
   .log,
   .log-sheet-body,
   .uninstall-dialog,
+  .service-dialog,
   .probe-results-body,
   .gf-body,
   .remove-screen {
@@ -3336,6 +3742,7 @@ a:hover {
 .log::-webkit-scrollbar,
 .log-sheet-body::-webkit-scrollbar,
 .uninstall-dialog::-webkit-scrollbar,
+.service-dialog::-webkit-scrollbar,
 .probe-results-body::-webkit-scrollbar,
 .gf-body::-webkit-scrollbar,
 .remove-screen::-webkit-scrollbar {
@@ -3349,6 +3756,7 @@ a:hover {
 .log::-webkit-scrollbar-track,
 .log-sheet-body::-webkit-scrollbar-track,
 .uninstall-dialog::-webkit-scrollbar-track,
+.service-dialog::-webkit-scrollbar-track,
 .probe-results-body::-webkit-scrollbar-track,
 .gf-body::-webkit-scrollbar-track,
 .remove-screen::-webkit-scrollbar-track {
@@ -3360,6 +3768,7 @@ a:hover {
 .log::-webkit-scrollbar-thumb,
 .log-sheet-body::-webkit-scrollbar-thumb,
 .uninstall-dialog::-webkit-scrollbar-thumb,
+.service-dialog::-webkit-scrollbar-thumb,
 .probe-results-body::-webkit-scrollbar-thumb,
 .gf-body::-webkit-scrollbar-thumb,
 .remove-screen::-webkit-scrollbar-thumb {
@@ -3374,6 +3783,7 @@ a:hover {
 .log::-webkit-scrollbar-thumb:hover,
 .log-sheet-body::-webkit-scrollbar-thumb:hover,
 .uninstall-dialog::-webkit-scrollbar-thumb:hover,
+.service-dialog::-webkit-scrollbar-thumb:hover,
 .probe-results-body::-webkit-scrollbar-thumb:hover,
 .gf-body::-webkit-scrollbar-thumb:hover,
 .remove-screen::-webkit-scrollbar-thumb:hover {
@@ -3385,6 +3795,7 @@ a:hover {
 .log::-webkit-scrollbar-thumb:active,
 .log-sheet-body::-webkit-scrollbar-thumb:active,
 .uninstall-dialog::-webkit-scrollbar-thumb:active,
+.service-dialog::-webkit-scrollbar-thumb:active,
 .probe-results-body::-webkit-scrollbar-thumb:active,
 .gf-body::-webkit-scrollbar-thumb:active,
 .remove-screen::-webkit-scrollbar-thumb:active {
@@ -3396,6 +3807,7 @@ a:hover {
 .log::-webkit-scrollbar-button,
 .log-sheet-body::-webkit-scrollbar-button,
 .uninstall-dialog::-webkit-scrollbar-button,
+.service-dialog::-webkit-scrollbar-button,
 .probe-results-body::-webkit-scrollbar-button,
 .gf-body::-webkit-scrollbar-button,
 .remove-screen::-webkit-scrollbar-button {
@@ -3409,23 +3821,24 @@ a:hover {
 .log::-webkit-scrollbar-corner,
 .log-sheet-body::-webkit-scrollbar-corner,
 .uninstall-dialog::-webkit-scrollbar-corner,
+.service-dialog::-webkit-scrollbar-corner,
 .probe-results-body::-webkit-scrollbar-corner,
 .gf-body::-webkit-scrollbar-corner,
 .remove-screen::-webkit-scrollbar-corner {
   background: transparent;
 }
 
+/* Narrow settings column: with the longer hint lines two rows can wrap to two
+   lines each (the engine autostart hint, the Game Filter summary), so the card
+   air and the row paddings drop one more step to keep the version card inside
+   360×560 without a scrollbar even in that worst case. */
 @media (max-width: 420px) {
-  .settings-screen {
-    gap: var(--space-3);
-  }
-
   .settings-screen > .card {
-    padding: var(--space-4);
+    padding: 8px var(--space-4);
   }
 
   .settings-screen .settings-row {
-    padding: 6px 0 10px;
+    padding: 4px 0 7px;
   }
 
   .settings-screen .settings-row:first-child {
@@ -3434,5 +3847,443 @@ a:hover {
 
   .settings-screen .settings-row:last-child {
     padding-bottom: 4px;
+  }
+
+  /* Service summary: only the state word, so the row stays one line at 360. */
+  .service-summary-note {
+    display: none;
+  }
+}
+
+/* ── Short windows ──
+   The Windows/Linux frame is outside the page: a 520×520 or 360×560 window
+   hands the web content about 40px less height (520×480, 360×520) and the
+   frame can be dragged shorter. At those heights the vertical air tightens a
+   step so Home and Settings still show everything above the fold without a
+   scrollbar. The compact lab sizes (520×520, 360×560 on macOS) never match
+   these height queries and keep their exact spacing. */
+@media (max-height: 500px) {
+  /* Home: gaps and card air drop one step and the title gives up its 4px top
+     margin — 388 → 348px of content, which fits 520×480 (384px available)
+     with 36px to spare, and still fits 360×480 with a wrapped soft hint. */
+  .home-screen {
+    gap: var(--space-3);
+  }
+
+  /* Strategies with a probe card: the list card takes whatever height is
+     left, so the tighter column gap simply leaves a little more air. */
+  .screen-probe {
+    gap: var(--space-3);
+  }
+
+  .home-screen .card {
+    padding-top: 18px;
+    padding-bottom: 18px;
+    gap: var(--space-3);
+  }
+
+  .home-screen .power-actions {
+    gap: var(--space-2);
+  }
+
+  .home-screen .status-title,
+  .home-screen .status-head[data-service='none'] .status-title {
+    margin-top: 0;
+  }
+
+  /* Settings: a few pixels off the column gap, the card air and the rows;
+     520×480 gains a wider margin below the version card. */
+  .settings-screen {
+    gap: 10px;
+  }
+
+  .settings-screen > .card {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+
+  .settings-screen .settings-row {
+    padding: 5px 0 8px;
+  }
+
+  .settings-screen .settings-row:first-child {
+    padding-top: 4px;
+  }
+
+  .settings-screen .settings-row:last-child {
+    padding-bottom: 4px;
+  }
+}
+
+/* Narrow and short together (360×480 and below): the narrow paddings stay
+   the tighter ones instead of being loosened by the short-window rule. */
+@media (max-height: 500px) and (max-width: 420px) {
+  .settings-screen > .card {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .settings-screen .settings-row {
+    padding: 3px 0 6px;
+  }
+
+  .settings-screen .settings-row:first-child {
+    padding-top: 3px;
+  }
+
+  .settings-screen .settings-row:last-child {
+    padding-bottom: 3px;
+  }
+}
+
+/* Very short windows (below the default client height, down towards the
+   frame's minimum): Home tightens one more notch so its two cards and the
+   hint line still fit; Settings keeps the short-window spacing above. */
+@media (max-height: 440px) {
+  .home-screen {
+    gap: var(--space-2);
+  }
+
+  .home-screen .card {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+}
+
+/* ── Wide Strategies (≥ 900px) ──
+   Home and Settings keep the 600px centred column at any width, but the
+   strategy picker spreads across the window: the shell leaves the column cap
+   (the header lives inside it and follows), side gutters stay 32–48px, the
+   probe card spans the top and the 24 strategies become a tile grid that uses
+   every column the width allows. Below 900px the compact centred layout is
+   untouched. */
+@media (min-width: 900px) {
+  .shell[data-screen='strategies'] {
+    max-width: none;
+    padding-inline: clamp(32px, 2.5vw, 48px);
+  }
+
+  /* The list card becomes a transparent scroll region of individual tiles. */
+  .strategies-screen .card-list {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .strategies-screen .strategy-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    align-content: start;
+    gap: var(--space-3);
+    padding: 2px;
+  }
+
+  .strategies-screen .strategy-row {
+    min-height: 64px;
+    padding: 10px var(--space-4);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    background: var(--surface-card);
+  }
+
+  /* Tiles have no list rules between them. */
+  .strategies-screen .strategy-row + .strategy-row::before {
+    content: none;
+  }
+
+  .strategies-screen .strategy-row[aria-pressed='true'] {
+    border-color: color-mix(in srgb, var(--primary) 38%, var(--outline-variant));
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface-card));
+  }
+
+  .strategies-screen .strategy-row:active {
+    background: color-mix(in srgb, var(--on-surface) 10%, var(--surface-card));
+  }
+}
+
+@media (min-width: 900px) and (hover: hover) {
+  .strategies-screen .strategy-row[aria-pressed='false']:hover {
+    background: color-mix(in srgb, var(--on-surface) 6%, var(--surface-card));
+  }
+}
+
+/* From 2200px the tiles widen a step: 2560px shows six columns of ~400px
+   instead of seven cramped ones. */
+@media (min-width: 2200px) {
+  .strategies-screen .strategy-list {
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  }
+}
+
+/* ── Probe results on wide windows (≥ 640px) ──
+   Above the compact sizes the dialog stops being a 480×460 sheet and becomes
+   a near-full-screen panel: 32px of scrim air on every side, capped at
+   2240×1360 so a 2560×1440 screen still leaves a frame of paper around it.
+   Between 640 and 899px the strategy blocks are cards in one column; from
+   900px the body switches to the dense check table (see below). At ≤ 600px
+   nothing changes: the compact dialog and all its short-window thresholds
+   stay exactly as they are. */
+@media (min-width: 640px) {
+  .probe-results-dialog {
+    width: min(calc(100vw - 64px), 2240px);
+    height: min(calc(100vh - 64px), 1360px);
+    max-height: calc(100vh - 32px);
+    padding: var(--space-6) 0 0;
+    gap: var(--space-4);
+  }
+
+  .probe-results-head {
+    padding: 0 var(--space-6);
+  }
+
+  .probe-results-body {
+    padding: 2px var(--space-6) var(--space-6);
+  }
+
+  .probe-results-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    align-items: stretch;
+  }
+
+  .probe-results-list .probe-result {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    background: var(--surface-container-low);
+  }
+
+  .probe-results-list .probe-result:first-child {
+    padding-top: var(--space-3);
+  }
+}
+
+@supports (height: 100dvh) {
+  @media (min-width: 640px) {
+    .probe-results-dialog {
+      height: min(calc(100dvh - 64px), 1360px);
+      max-height: calc(100dvh - 32px);
+    }
+  }
+}
+
+/* ── Wide probe results (≥ 900px): one dense check table ──
+   The same breakpoint as the expanded Strategies screen. The dialog keeps the
+   near-full-screen shell above, and the body swaps the strategy cards for one
+   semantic table: rows are strategies, columns are the check suite. Fixed
+   table layout plus wrapping keeps every column inside the sheet down to
+   900px (no horizontal scroll); the header row sticks to the top of the
+   scrolling body. Below 900px the card list and its compact rules are
+   untouched. */
+@media (min-width: 900px) {
+  /* Sticky cells stick at the body's padding edge, so any top padding left a
+     sliver where scrolled rows showed above the header row. The header cell
+     keeps its own air instead. */
+  .probe-results-body {
+    padding-top: 0;
+  }
+
+  .probe-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+  }
+
+  .probe-table-col-name {
+    width: 32%;
+  }
+
+  .probe-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 6px 8px 7px;
+    border-bottom: 1px solid var(--outline-variant);
+    background: var(--surface-bright);
+    color: var(--on-surface-muted);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    text-align: center;
+    vertical-align: bottom;
+  }
+
+  /* On fractional Windows display scaling (125 %, 150 %) the body's top edge
+     lands between device pixels, so the sticky cells snap one pixel lower and
+     a thin seam of the scrolled rows stays visible right above the captions.
+     An opaque strip that bleeds 3px above every sticky cell covers that seam;
+     the scrollport clips the excess, so the visible header is unchanged. */
+  .probe-table thead th::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -3px;
+    height: 3px;
+    background: var(--surface-bright);
+  }
+
+  .probe-table thead th.probe-table-th-name {
+    padding-left: 0;
+    text-align: left;
+  }
+
+  .probe-table-th-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .probe-table tbody th,
+  .probe-table tbody td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--outline-variant);
+    vertical-align: top;
+    text-align: center;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-regular);
+  }
+
+  .probe-table tbody tr:last-child th,
+  .probe-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .probe-table tbody th.probe-table-strategy {
+    padding-left: 0;
+    padding-right: 12px;
+    text-align: left;
+  }
+
+  .probe-table-strategy-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .probe-table-mark {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    flex: none;
+    border-radius: var(--shape-full);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+  }
+
+  .probe-table-mark[data-tone='ok'] {
+    background: var(--status-ok-bg);
+    color: var(--status-ok-fg);
+  }
+
+  .probe-table-mark .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .probe-table-strategy-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .probe-table-name {
+    overflow-wrap: anywhere;
+  }
+
+  .probe-table-error {
+    margin-top: 2px;
+    color: var(--danger-text);
+    overflow-wrap: anywhere;
+  }
+
+  .probe-table-score {
+    flex: none;
+    margin-top: 1px;
+  }
+
+  .probe-table-cell[data-state='none'] {
+    color: var(--on-surface-muted);
+  }
+
+  .probe-table-verdict {
+    display: inline-flex;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 4px;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .probe-table-cell-mark {
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    flex: none;
+    margin-top: 1px;
+  }
+
+  .probe-table-cell-mark .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .probe-table-cell[data-state='ok'] .probe-table-cell-mark {
+    color: var(--status-ok-fg);
+  }
+
+  .probe-table-cell[data-state='fail'] .probe-table-cell-mark {
+    color: var(--danger-text);
+  }
+
+  .probe-table-cell[data-state='skipped'] .probe-table-cell-mark::before {
+    content: '';
+    width: 8px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--on-surface-muted);
+  }
+
+  .probe-table-cell-text {
+    min-width: 0;
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+  }
+
+  .probe-table-cell[data-state='fail'] .probe-table-cell-text {
+    color: var(--danger-text);
+  }
+
+  .probe-table-cell[data-state='skipped'] .probe-table-cell-text {
+    color: var(--on-surface-muted);
+  }
+
+  .probe-table-cell-detail {
+    display: block;
+    margin-top: 2px;
+    color: var(--on-surface-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .probe-table-empty {
+    color: var(--on-surface-muted);
+  }
+}
+
+@media (min-width: 900px) and (hover: hover) {
+  .probe-table tbody tr:hover {
+    background: color-mix(in srgb, var(--on-surface) 3%, transparent);
   }
 }

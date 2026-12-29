@@ -6,6 +6,7 @@ import type {
   LabEngineCommand,
   LabPage,
   LabProbeCommand,
+  LabServiceCommand,
   LabSetupMode,
   LabSize,
   LabSnapshot,
@@ -45,6 +46,8 @@ const PROBE_ACTIONS: Array<{ id: LabProbeCommand; label: string }> = [
   { id: 'done-partial', label: 'done-partial' },
   { id: 'cancelled', label: 'cancelled' },
   { id: 'error', label: 'error' },
+  { id: 'long', label: 'long' },
+  { id: 'start-fail', label: 'start-fail' },
 ]
 
 /* Game Filter values the panel can plant in the page without opening the
@@ -68,6 +71,26 @@ const GAME_FILTER_PLANTS: Array<{ id: string; label: string; settings: GameFilte
     settings: { mode: 'tcp', tcpRange: '443,1024-65535', udpRange: '1024-65535' },
   },
 ]
+
+/* Service scenarios the panel can plant: the five states the app derives
+   from UninstallInfo (active = running + starts with Windows; disabled =
+   installed, stopped, start type disabled — what the Settings switch produces
+   when turned off). */
+const SERVICE_ACTIONS: Array<{ id: LabServiceCommand; label: string }> = [
+  { id: 'active', label: 'Активна' },
+  { id: 'manual', label: 'Без автозапуска' },
+  { id: 'stopped', label: 'Остановлена' },
+  { id: 'disabled', label: 'Выключена' },
+  { id: 'missing', label: 'Не установлена' },
+]
+
+const SERVICE_SNAPSHOT: Record<LabServiceCommand, string> = {
+  active: 'активна (автозапуск)',
+  manual: 'без автозапуска',
+  stopped: 'остановлена (автозапуск)',
+  disabled: 'выключена',
+  missing: 'не установлена',
+}
 
 const PAGE_SRC: Record<LabPage, string> = {
   index: '/index.html?lab=1',
@@ -170,6 +193,9 @@ export default function LabPanel() {
   const setupFail = snapshot?.setupFail ?? false
   const uninstallFail = snapshot?.uninstallFail ?? false
   const installed = snapshot?.installed ?? true
+  const service = snapshot?.service ?? 'active'
+  const serviceSupported = snapshot?.serviceSupported ?? true
+  const serviceFail = snapshot?.serviceFail ?? false
   const senawgRunning = snapshot?.senawgRunning ?? false
   const update = snapshot?.update
   const updateStatus = update?.status ?? 'idle'
@@ -180,6 +206,10 @@ export default function LabPanel() {
      counters tell the 3-of-24 / 5-of-6 one from the 9-of-24 / 2-of-6 one. */
   const probeRunningChecks =
     probeStatus === 'running' && probe?.completed === 3 && probe?.checkCompleted === 5
+  /* The «длинный текст» plant is a finished run holding the long-name /
+     long-error strategy, so it can be told apart from done-partial. */
+  const probeLong =
+    probeStatus === 'done' && (probe?.results ?? []).some((item) => item.strategyId === 'long-text')
   const dimensions = SIZE[size]
   const source = page === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[page]
 
@@ -305,12 +335,14 @@ export default function LabPanel() {
                   item.id === 'done-all'
                     ? probeStatus === 'done' && probe?.applied === true
                     : item.id === 'done-partial'
-                      ? probeStatus === 'done' && probe?.applied !== true
-                      : item.id === 'running-checks'
-                        ? probeRunningChecks
-                        : item.id === 'running'
-                          ? probeStatus === 'running' && !probeRunningChecks
-                          : probeStatus === item.id
+                      ? probeStatus === 'done' && probe?.applied !== true && !probeLong
+                      : item.id === 'long'
+                        ? probeLong
+                        : item.id === 'running-checks'
+                          ? probeRunningChecks
+                          : item.id === 'running'
+                            ? probeStatus === 'running' && !probeRunningChecks
+                            : probeStatus === item.id
                 }
                 disabled={!ready}
                 onClick={() => run(`probe: ${item.label}`, { type: 'lab:set-probe', state: item.id })}
@@ -434,6 +466,42 @@ export default function LabPanel() {
         </section>
 
         <section className="lab-group">
+          <h2>Служба</h2>
+          <div className="engine-grid gf-grid" role="group" aria-label="Состояние службы SenBoost">
+            {SERVICE_ACTIONS.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                data-active={serviceSupported && service === item.id}
+                disabled={!ready}
+                onClick={() => run(`служба: ${item.label.toLowerCase()}`, { type: 'lab:set-service', state: item.id })}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <label className="lab-check">
+            <input
+              type="checkbox"
+              checked={serviceFail}
+              disabled={!ready}
+              onChange={(event) =>
+                run(`service error: ${event.target.checked}`, {
+                  type: 'lab:set-service-fail',
+                  enabled: event.target.checked,
+                })
+              }
+            />
+            Действие со службой завершится ошибкой
+          </label>
+          <p className="lab-hint">
+            Пять состояний индикатора на «Главной» и строки «Служба» в «Настройках»; переключатель,
+            «Удалить службу»/«Установить службу» идут ~300ms, ошибка — как отмена UAC.
+            <code>?service=off</code> — как вне Windows (ни значка, ни строки)
+          </p>
+        </section>
+
+        <section className="lab-group">
           <h2>Обновление</h2>
           <div className="engine-grid" role="group" aria-label="Состояние обновления">
             {UPDATE_ACTIONS.map((item) => (
@@ -482,6 +550,10 @@ export default function LabPanel() {
             <div>
               <dt>установлено</dt>
               <dd>{installed ? 'да' : 'нет'}</dd>
+            </div>
+            <div>
+              <dt>служба</dt>
+              <dd>{serviceSupported ? SERVICE_SNAPSHOT[service] : 'нет (не Windows)'}</dd>
             </div>
             <div>
               <dt>SenAWG</dt>

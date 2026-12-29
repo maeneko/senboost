@@ -18,6 +18,7 @@ import (
 
 	"github.com/maeneko/senboost/internal/app/elevate"
 	"github.com/maeneko/senboost/internal/app/helperclient"
+	"github.com/maeneko/senboost/internal/app/serviceprobe"
 	"github.com/maeneko/senboost/internal/contract"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -32,10 +33,45 @@ type SetupService struct {
 	// running window to switch to maintenance mode; empty when maintained
 	// from a standalone setup window or Settings without a fresh payload.
 	payloadDir string
+	// installerDir is the folder the setup file was launched from (Downloads
+	// etc.). A first install writes installer.log there. Set from the
+	// --installer-dir flag or a maintenance handover; overrides deps.InstallerDir.
+	installerDir string
 }
 
 // NewSetupService creates the setup service.
 func NewSetupService(deps Deps) *SetupService { return &SetupService{deps: deps} }
+
+// SetInstallerDir records the folder the setup file was launched from so a
+// first install writes installer.log next to it. An empty value clears it.
+func (s *SetupService) SetInstallerDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+	}
+	s.mu.Lock()
+	s.installerDir = dir
+	s.mu.Unlock()
+}
+
+// currentInstallerDir returns the folder holding the setup file, if known.
+func (s *SetupService) currentInstallerDir() string {
+	s.mu.Lock()
+	dir := s.installerDir
+	s.mu.Unlock()
+	if dir != "" {
+		return dir
+	}
+	if s.deps.InstallerDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(s.deps.InstallerDir); err == nil {
+		return abs
+	}
+	return s.deps.InstallerDir
+}
 
 // SetPayloadDir points maintenance installs at the folder unpacked by the
 // standalone installer that launched while this app was already running.
@@ -188,11 +224,13 @@ func (s *SetupService) PickFolder(current string) (string, error) {
 // An empty target means the platform default; any other value is normalized
 // the same way as the screen preview (see resolveInstallTarget).
 func (s *SetupService) Install(target string, desktopShortcut bool) (contract.SetupProgress, error) {
+	started := time.Now()
 	// Keep the window above other apps for the whole install/update/reinstall
 	// so progress (and any UAC prompt) cannot get buried behind another window.
 	s.setAlwaysOnTop(true)
 	defer s.setAlwaysOnTop(false)
 
+	requestedTarget := target
 	resolved, err := resolveInstallTarget(target)
 	if err != nil {
 		progress := contract.SetupProgress{Step: "error", Percent: 0, Done: true, Error: err.Error()}
@@ -200,26 +238,61 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 		return progress, err
 	}
 	target = resolved
+	// Installer log policy: the first install (no existing target/manifest)
+	// writes installer.log into the folder that holds the setup file
+	// (Downloads etc.) — never into the fresh target — and mirrors every line
+	// to the temp diagnostic copy. Updates/reinstalls keep the target log.
+	existingInstall := s.installationTarget()
+	firstInstall := existingInstall == ""
+	installerDir := s.currentInstallerDir()
+	primaryLogDir := target
+	if firstInstall {
+		primaryLogDir = installerDir
+	}
+	logf := func(format string, args ...any) { appendInstallerLogTo(primaryLogDir, format, args...) }
 	payloadDir := s.currentPayloadDir()
+	logf("setup started: target=%s desktopShortcut=%v payload=%q firstInstall=%v", target, desktopShortcut, payloadDir, firstInstall)
+	logf("resolve: requested target=%q -> %s (platform default=%q)", requestedTarget, target, installTarget())
+	if firstInstall {
+		logf("mode: first install (no existing installation detected)")
+	} else {
+		logf("mode: update/reinstall (existing installation at %s)", existingInstall)
+	}
+	logf("installer dir: %s", logOrNone(installerDir))
+	if primaryLogDir != "" {
+		logf("installer log: %s", filepath.Join(primaryLogDir, InstallerLogName))
+	} else {
+		logf("installer log: temp diagnostic log only (installer dir unknown)")
+	}
 	helperPath, appSource, payloadAssets := resolveInstallSources(payloadDir)
 	if helperPath == "" {
 		helperPath = helperclient.FindHelperBinary()
 	}
 	if helperPath == "" {
 		err := errors.New("senboost-helper не найден рядом с приложением")
+		logf("helper lookup: payload=%q and sibling/PATH lookup found no senboost-helper", payloadDir)
+		logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+		logf("result: error: %v", err)
 		s.deps.Bus.EmitSetup(contract.SetupProgress{Step: "error", Percent: 0, Done: true, Error: err.Error()})
 		return contract.SetupProgress{Step: "error", Percent: 0, Done: true, Error: err.Error()}, err
 	}
+	logf("helper path: %s", helperPath)
 
 	progressFile, err := os.CreateTemp("", "senboost-setup-*.jsonl")
 	if err != nil {
+		logf("result: error: create progress file: %v", err)
 		return contract.SetupProgress{}, err
 	}
 	progressPath := progressFile.Name()
 	_ = progressFile.Close()
 	defer os.Remove(progressPath)
+	logf("progress file: %s", progressPath)
 
 	args := []string{"setup", "--target", target, "--progress", progressPath}
+	if firstInstall && installerDir != "" {
+		// Tell the elevated helper where the first-install session log goes.
+		args = append(args, "--installer-dir", installerDir)
+	}
 	if appSource == "" {
 		if app, exeErr := os.Executable(); exeErr == nil {
 			appSource = app
@@ -241,6 +314,7 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	if assets != "" {
 		args = append(args, "--assets", assets)
 	}
+	logf("sources: helper=%s app=%q assets=%q", helperPath, appSource, assets)
 
 	// The setup helper stops winws, WinDivert and other senboost-helper
 	// processes while it replaces files. Disconnect and stop this window's
@@ -249,7 +323,11 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	if s.deps.Client != nil {
 		s.deps.Client.SetSpawnEnabled(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = s.deps.Client.Shutdown(ctx)
+		if shutdownErr := s.deps.Client.Shutdown(ctx); shutdownErr != nil {
+			logf("client shutdown: %v", shutdownErr)
+		} else {
+			logf("client shutdown: ok")
+		}
 		cancel()
 		s.deps.Client.Close()
 	}
@@ -259,20 +337,30 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 		Percent: 1,
 		Message: "запрос прав администратора",
 	})
+	logf("launching: %s %s", helperPath, strings.Join(args, " "))
 
 	runDone := make(chan error, 1)
 	go func() {
 		if os.Getenv("SENBOOST_SETUP_NO_ELEVATE") == "1" {
+			logf("elevation: skipped (SENBOOST_SETUP_NO_ELEVATE=1), running helper directly")
 			cmd := exec.Command(helperPath, args...)
 			output, runErr := cmd.CombinedOutput()
 			if runErr != nil {
-				runDone <- fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
+				runErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
+				logf("helper exec failed: %v", runErr)
+				runDone <- runErr
 				return
 			}
 			runDone <- nil
 			return
 		}
-		runDone <- elevate.Run(helperPath, args)
+		if runErr := elevate.Run(helperPath, args); runErr != nil {
+			logf("elevation launch failed: %v", runErr)
+			runDone <- runErr
+			return
+		}
+		logf("elevation: launched (waiting for the elevated helper)")
+		runDone <- nil
 	}()
 
 	final, err := s.tailProgress(progressPath, runDone)
@@ -294,6 +382,12 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	// SENBOOST_HELPER points at the installed copy, so EnterApp starts it.
 	if s.deps.Client != nil {
 		s.deps.Client.SetSpawnEnabled(true)
+	}
+	logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+	if err != nil {
+		logf("result: error: %v", err)
+	} else {
+		logf("result: ok")
 	}
 	return final, err
 }
@@ -379,6 +473,18 @@ type UninstallInfo struct {
 	Installed bool   `json:"installed"`
 	Target    string `json:"target"`
 	Platform  string `json:"platform"`
+	// ServiceSupported is true on Windows, the only platform where the helper
+	// runs as a service the settings screen can install or remove on its own.
+	ServiceSupported bool `json:"serviceSupported"`
+	// ServiceInstalled reports whether the Windows helper service is
+	// currently registered with the SCM.
+	ServiceInstalled bool `json:"serviceInstalled"`
+	// ServiceRunning reports whether the registered service is currently
+	// running; false when it is not installed or stopped.
+	ServiceRunning bool `json:"serviceRunning"`
+	// ServiceAutoStart reports whether the registered service starts
+	// automatically at boot.
+	ServiceAutoStart bool `json:"serviceAutoStart"`
 }
 
 // UninstallInfo reports whether SenBoost is installed and where. The target is
@@ -390,10 +496,17 @@ func (s *SetupService) UninstallInfo() UninstallInfo {
 	if display == "" {
 		display = installTarget()
 	}
+	// One low-privilege Windows SCM probe fills the whole service block; on
+	// other platforms the probe reports no service at all.
+	serviceInstalled, serviceRunning, serviceAutoStart := serviceprobe.Probe(contract.HelperServiceName).ServiceState()
 	return UninstallInfo{
-		Installed: target != "",
-		Target:    display,
-		Platform:  runtime.GOOS,
+		Installed:        target != "",
+		Target:           display,
+		Platform:         runtime.GOOS,
+		ServiceSupported: runtime.GOOS == "windows",
+		ServiceInstalled: serviceInstalled,
+		ServiceRunning:   serviceRunning,
+		ServiceAutoStart: serviceAutoStart,
 	}
 }
 
@@ -457,34 +570,54 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 	if target == "" {
 		return fail(errors.New("SenBoost не установлен"))
 	}
+	started := time.Now()
+	// Uninstall logs only to the temp diagnostic copy: no [app] lines are
+	// appended to <target>/installer.log (setup.Remove deletes the old one and
+	// the helper's remove session logs to temp too).
+	logf := func(format string, args ...any) { appendInstallerLogTo("", format, args...) }
+	logf("remove started: target=%s", target)
+	logf("installer log: temp diagnostic log only")
 	helperPath := installedHelperPath(target)
 	if info, err := os.Stat(helperPath); err != nil || info.IsDir() {
 		helperPath = helperclient.FindHelperBinary()
 	}
 	if helperPath == "" {
-		return fail(errors.New("senboost-helper не найден рядом с приложением"))
+		err := errors.New("senboost-helper не найден рядом с приложением")
+		logf("result: error: %v", err)
+		return fail(err)
 	}
 
+	logf("helper path: %s", helperPath)
 	if s.deps.Autostart.Disable != nil {
-		_ = s.deps.Autostart.Disable()
+		if err := s.deps.Autostart.Disable(); err != nil {
+			logf("disable autostart: %v", err)
+		} else {
+			logf("disable autostart: ok")
+		}
 	}
 	if s.deps.Client != nil {
 		// Stop the reconnect loop from spawning the helper again while its
 		// files are being deleted, then ask the running helper to exit.
 		s.deps.Client.SetSpawnEnabled(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = s.deps.Client.Shutdown(ctx)
+		if shutdownErr := s.deps.Client.Shutdown(ctx); shutdownErr != nil {
+			logf("client shutdown: %v", shutdownErr)
+		} else {
+			logf("client shutdown: ok")
+		}
 		cancel()
 		s.deps.Client.Close()
 	}
 
 	progressFile, err := os.CreateTemp("", "senboost-remove-*.jsonl")
 	if err != nil {
+		logf("result: error: create progress file: %v", err)
 		return fail(err)
 	}
 	progressPath := progressFile.Name()
 	_ = progressFile.Close()
 	defer os.Remove(progressPath)
+	logf("progress file: %s", progressPath)
 
 	args := []string{"remove", "--target", target, "--progress", progressPath}
 	s.deps.Bus.EmitSetup(contract.SetupProgress{
@@ -492,24 +625,36 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 		Percent: 2,
 		Message: "остановка службы",
 	})
+	logf("launching: %s %s", helperPath, strings.Join(args, " "))
 
 	runDone := make(chan error, 1)
 	go func() {
 		if os.Getenv("SENBOOST_SETUP_NO_ELEVATE") == "1" {
+			logf("elevation: skipped (SENBOOST_SETUP_NO_ELEVATE=1), running helper directly")
 			cmd := exec.Command(helperPath, args...)
 			output, runErr := cmd.CombinedOutput()
 			if runErr != nil {
-				runDone <- fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
+				runErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
+				logf("helper exec failed: %v", runErr)
+				runDone <- runErr
 				return
 			}
 			runDone <- nil
 			return
 		}
-		runDone <- elevate.Run(helperPath, args)
+		if runErr := elevate.Run(helperPath, args); runErr != nil {
+			logf("elevation launch failed: %v", runErr)
+			runDone <- runErr
+			return
+		}
+		logf("elevation: launched (waiting for the elevated helper)")
+		runDone <- nil
 	}()
 
 	final, err := s.tailProgress(progressPath, runDone)
 	if err != nil {
+		logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+		logf("result: error: %v", err)
 		if s.deps.Client != nil {
 			s.deps.Client.SetSpawnEnabled(true)
 		}
@@ -519,7 +664,141 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 		s.clearPayloadDir(payloadDir)
 		cleanupPayloadTemp(payloadDir)
 	}
+	logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+	logf("result: ok")
 	return final, nil
+}
+
+// RemoveService stops and deletes only the Windows helper service via an
+// elevated `senboost-helper service-remove`. The installed app, its files,
+// shortcuts, launch-at-login setting and configuration stay untouched.
+func (s *SetupService) RemoveService() (contract.SetupProgress, error) {
+	return s.runServiceCommand("service-remove")
+}
+
+// InstallService (re)registers and starts only the Windows helper service via
+// an elevated `senboost-helper service-install`. The app files and
+// configuration are not copied or changed.
+func (s *SetupService) InstallService() (contract.SetupProgress, error) {
+	return s.runServiceCommand("service-install")
+}
+
+// EnableService turns an installed Windows helper service back on via an
+// elevated `senboost-helper service-enable`: automatic start at boot and
+// running now. The registration, app files and configuration stay untouched.
+func (s *SetupService) EnableService() (contract.SetupProgress, error) {
+	return s.runServiceCommand("service-enable")
+}
+
+// DisableService turns the Windows helper service off via an elevated
+// `senboost-helper service-disable`: the service is stopped and its start
+// type disabled so Windows does not start it at boot. The service stays
+// registered, so EnableService can turn it back on; app files, shortcuts,
+// launch-at-login setting and configuration stay untouched.
+func (s *SetupService) DisableService() (contract.SetupProgress, error) {
+	return s.runServiceCommand("service-disable")
+}
+
+// runServiceCommand runs a service-only helper subcommand elevated, tails its
+// progress file and returns the final progress line. The running helper link
+// is paused while the service changes so the reconnect loop does not respawn
+// a console helper; a still-running service survives the shutdown request and
+// the client reconnects to it afterwards.
+func (s *SetupService) runServiceCommand(subcommand string) (contract.SetupProgress, error) {
+	emit := func(progress contract.SetupProgress) {
+		if s.deps.Bus != nil {
+			s.deps.Bus.EmitSetup(progress)
+		}
+	}
+	fail := func(err error) (contract.SetupProgress, error) {
+		progress := contract.SetupProgress{Step: "error", Percent: 0, Done: true, Error: err.Error()}
+		emit(progress)
+		return progress, err
+	}
+	if runtime.GOOS != "windows" {
+		return fail(errors.New("служба поддерживается только в Windows"))
+	}
+	target := s.installationTarget()
+	if target == "" {
+		return fail(errors.New("SenBoost не установлен"))
+	}
+	started := time.Now()
+	// Service-only commands keep logging into the install target (+ temp).
+	logf := func(format string, args ...any) { appendInstallerLogTo(target, format, args...) }
+	logf("%s started: target=%s", subcommand, target)
+	logf("installer log: %s", filepath.Join(target, InstallerLogName))
+	helperPath := installedHelperPath(target)
+	if info, err := os.Stat(helperPath); err != nil || info.IsDir() {
+		helperPath = helperclient.FindHelperBinary()
+	}
+	if helperPath == "" {
+		err := errors.New("senboost-helper не найден рядом с приложением")
+		logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+		logf("result: error: %v", err)
+		return fail(err)
+	}
+	logf("helper path: %s", helperPath)
+
+	if s.deps.Client != nil {
+		// Keep the reconnect loop from spawning a console helper while the
+		// service changes, then drop the current connection: a console
+		// helper exits on shutdown, a running service refuses and keeps
+		// serving. Restore spawning on every return path afterwards.
+		s.deps.Client.SetSpawnEnabled(false)
+		defer s.deps.Client.SetSpawnEnabled(true)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if shutdownErr := s.deps.Client.Shutdown(ctx); shutdownErr != nil {
+			logf("client shutdown: %v", shutdownErr)
+		} else {
+			logf("client shutdown: ok")
+		}
+		cancel()
+		s.deps.Client.Close()
+	}
+
+	progressFile, err := os.CreateTemp("", "senboost-"+subcommand+"-*.jsonl")
+	if err != nil {
+		logf("result: error: create progress file: %v", err)
+		return fail(err)
+	}
+	progressPath := progressFile.Name()
+	_ = progressFile.Close()
+	defer os.Remove(progressPath)
+	logf("progress file: %s", progressPath)
+
+	args := []string{subcommand, "--target", target, "--progress", progressPath}
+	logf("launching: %s %s", helperPath, strings.Join(args, " "))
+	runDone := make(chan error, 1)
+	go func() {
+		if os.Getenv("SENBOOST_SETUP_NO_ELEVATE") == "1" {
+			logf("elevation: skipped (SENBOOST_SETUP_NO_ELEVATE=1), running helper directly")
+			cmd := exec.Command(helperPath, args...)
+			output, runErr := cmd.CombinedOutput()
+			if runErr != nil {
+				runErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
+				logf("helper exec failed: %v", runErr)
+				runDone <- runErr
+				return
+			}
+			runDone <- nil
+			return
+		}
+		if runErr := elevate.Run(helperPath, args); runErr != nil {
+			logf("elevation launch failed: %v", runErr)
+			runDone <- runErr
+			return
+		}
+		logf("elevation: launched (waiting for the elevated helper)")
+		runDone <- nil
+	}()
+	final, err := s.tailProgress(progressPath, runDone)
+	logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+	if err != nil {
+		logf("result: error: %v", err)
+	} else {
+		logf("result: ok")
+	}
+	return final, err
 }
 
 func helperBinaryName() string {

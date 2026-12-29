@@ -12,6 +12,7 @@ import type {
   LabEngineCommand,
   LabPage,
   LabProbeCommand,
+  LabServiceCommand,
   LabSnapshot,
   LabSnapshotMessage,
   LabTheme,
@@ -28,6 +29,8 @@ export interface LabController {
   setSetupFail(enabled: boolean): void
   setUninstallFail(enabled: boolean): void
   setInstalled(installed: boolean): void
+  setService(state: LabServiceCommand): void
+  setServiceFail(enabled: boolean): void
   setSenawg(enabled: boolean): void
   setUpdate(command: LabUpdateCommand): void
   setProbe(command: LabProbeCommand): void
@@ -84,6 +87,12 @@ function handleMessage(event: MessageEvent): void {
       break
     case 'lab:set-installed':
       controller.setInstalled(Boolean(command.installed))
+      break
+    case 'lab:set-service':
+      if (typeof command.state === 'string') controller.setService(command.state as LabServiceCommand)
+      break
+    case 'lab:set-service-fail':
+      controller.setServiceFail(Boolean(command.enabled))
       break
     case 'lab:set-senawg':
       controller.setSenawg(Boolean(command.enabled))

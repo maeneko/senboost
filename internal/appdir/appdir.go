@@ -20,6 +20,16 @@ const EnvSocket = "SENBOOST_HELPER_SOCKET"
 // hatch for running the Windows engine against a checkout.
 const EnvZapret2Dir = "SENBOOST_ZAPRET2_DIR"
 
+// EnvInstallerDiagLog overrides InstallerDiagLogPath. It is the development and
+// test escape hatch that keeps tests from writing the real temp diagnostic log.
+const EnvInstallerDiagLog = "SENBOOST_INSTALLER_DIAG_LOG"
+
+// InstallerDiagLogName is the file name of the temp diagnostic copy of the
+// installer log, mirrored by the Windows SFX bootstrap, the GUI and the
+// elevated helper. The NSIS SFX appends to "$TEMP\SenBoost-installer.log",
+// which is the same file for the same user.
+const InstallerDiagLogName = "SenBoost-installer.log"
+
 // StateDir returns the helper state directory:
 //
 //	macOS:   ~/Library/Application Support/SenBoost
@@ -65,6 +75,26 @@ func ListsDir() string {
 // EngineConfigPath is the helper's engine.json path.
 func EngineConfigPath() string {
 	return filepath.Join(StateDir(), "engine.json")
+}
+
+// PipeUserSIDPath is the file holding the SID of the desktop user that
+// installed the Windows helper service. The service runs as LocalSystem, so
+// its own token would only grant SYSTEM access; it reads this SID to admit
+// the installing user's GUI to its named pipe.
+func PipeUserSIDPath() string {
+	return filepath.Join(StateDir(), "pipe-user.sid")
+}
+
+// InstallerDiagLogPath returns the stable temp diagnostic copy of the
+// installer log: <temp>/SenBoost-installer.log. It sits in the temp root, not
+// in a temp subfolder the installer removes on a clean exit, so diagnostics
+// survive even when the target installer.log cannot be written or the
+// installer fails before a target exists. SENBOOST_INSTALLER_DIAG_LOG wins.
+func InstallerDiagLogPath() string {
+	if path := os.Getenv(EnvInstallerDiagLog); path != "" {
+		return path
+	}
+	return filepath.Join(os.TempDir(), InstallerDiagLogName)
 }
 
 // Zapret2Dir is the zapret2 asset root used by the winws2 engine: bin/winws2.exe,

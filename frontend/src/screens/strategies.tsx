@@ -51,9 +51,13 @@ function scoreTitle(result: ProbeStrategyResult): string {
    accessible name for the time of the run; once the run is over the row is
    quiet again and the details live in the «Подробный результат» dialog. */
 function resultSpeech(result: ProbeStrategyResult): string {
-  const passed = result.checks.filter((check) => check.ok && !check.skipped)
-  const failed = result.checks.filter((check) => !check.ok && !check.skipped)
-  const skipped = result.checks.filter((check) => check.skipped)
+  /* A strategy that did not start has no checks; older or serialized
+     snapshots can carry `checks: null` instead of an array. Never assume it
+     exists: one null used to throw during render and blank the whole window. */
+  const checks = result.checks ?? []
+  const passed = checks.filter((check) => check.ok && !check.skipped)
+  const failed = checks.filter((check) => !check.ok && !check.skipped)
+  const skipped = checks.filter((check) => check.skipped)
   const parts: string[] = []
 
   if (!result.started) {
@@ -167,7 +171,7 @@ export default function StrategiesScreen({
   }, [strategies, strategy, showResults])
 
   return (
-    <main className={probe ? 'screen screen-probe' : 'screen'}>
+    <main className={probe ? 'screen strategies-screen screen-probe' : 'screen strategies-screen'}>
       {notice ? (
         <div className="notice-overlay notice-overlay-top">
           <ErrorNotice message={notice} onClose={() => setDismissed(notice)} />
@@ -194,7 +198,7 @@ export default function StrategiesScreen({
               const selected = item.id === strategy
               const fullPass = passed.has(item.id)
               const result = results.get(item.id)
-              const visualChecks = result && result.started ? result.checks : []
+              const visualChecks = result && result.started ? (result.checks ?? []) : []
               return (
                 <button
                   type="button"

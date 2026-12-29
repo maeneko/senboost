@@ -19,23 +19,26 @@ const DefaultStrategyID = "general"
 // legacy engine.json files with a boolean gameFilter are migrated on load
 // (false -> off, true -> tcp-udp, both with the default port range).
 type File struct {
-	StrategyID string                      `json:"strategyId"`
-	AutoStart  bool                        `json:"autoStart"`
-	GameFilter contract.GameFilterSettings `json:"gameFilter"`
+	StrategyID            string                      `json:"strategyId"`
+	RecommendedStrategyID string                      `json:"recommendedStrategyId,omitempty"`
+	AutoStart             bool                        `json:"autoStart"`
+	GameFilter            contract.GameFilterSettings `json:"gameFilter"`
 }
 
 // UnmarshalJSON migrates legacy files and normalizes GameFilter so the helper
 // never runs the engine with invalid placeholder arguments.
 func (f *File) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		StrategyID string          `json:"strategyId"`
-		AutoStart  bool            `json:"autoStart"`
-		GameFilter json.RawMessage `json:"gameFilter"`
+		StrategyID            string          `json:"strategyId"`
+		RecommendedStrategyID string          `json:"recommendedStrategyId"`
+		AutoStart             bool            `json:"autoStart"`
+		GameFilter            json.RawMessage `json:"gameFilter"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	f.StrategyID = wire.StrategyID
+	f.RecommendedStrategyID = wire.RecommendedStrategyID
 	f.AutoStart = wire.AutoStart
 	f.GameFilter = decodeGameFilter(wire.GameFilter)
 	return nil
@@ -124,6 +127,22 @@ func (s *Store) SetStrategy(id string) error {
 	defer s.mu.Unlock()
 	s.file.StrategyID = id
 	return s.saveLocked()
+}
+
+// SetRecommendedStrategy persists the last auto-probe recommended strategy id.
+// An empty id clears the recommendation. A failed save rolls the in-memory
+// value back to the previous one, so the store never reports a value that was
+// not written to disk.
+func (s *Store) SetRecommendedStrategy(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.file.RecommendedStrategyID
+	s.file.RecommendedStrategyID = id
+	if err := s.saveLocked(); err != nil {
+		s.file.RecommendedStrategyID = prev
+		return err
+	}
+	return nil
 }
 
 // SetAutoStart persists the engine auto-start flag.

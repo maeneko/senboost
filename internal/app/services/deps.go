@@ -26,6 +26,10 @@ type Deps struct {
 	Version       string
 	SetupMode     bool
 	TrayAvailable bool
+	// InstallerDir is the folder the setup file was launched from (e.g.
+	// Downloads, from the SFX's --installer-dir). A first install writes
+	// installer.log there instead of into the fresh install target.
+	InstallerDir string
 	// Live versions let an in-place setup process flip into the main app
 	// without recreating the services.
 	SetupModeLive     func() bool

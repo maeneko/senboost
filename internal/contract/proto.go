@@ -16,7 +16,12 @@ import "time"
 const ProtocolVersion = 1
 
 // HelperVersion is the skeleton build version reported by hello/status.
-const HelperVersion = "1.1.0"
+const HelperVersion = "1.1.1"
+
+// HelperServiceName is the Windows Service Control Manager name of the
+// privileged helper service. The service, setup, the helper CLI and the GUI
+// all agree on it.
+const HelperServiceName = "SenBoostHelper"
 
 // Command names.
 const (

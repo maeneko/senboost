@@ -18,13 +18,15 @@ import (
 // cleanupBypassProcesses terminates winws / WinDivert / senboost-helper
 // processes other than this elevated setup helper and stops the WinDivert
 // driver service, so updates and removals can replace the engine files and
-// no bypass stays active while the installation changes.
-func cleanupBypassProcesses() error {
+// no bypass stays active while the installation changes. log receives the
+// detail lines for the installer log.
+func cleanupBypassProcesses(log logFn) error {
 	return runBypassCleanup(cleanupEnv{
 		selfPID: uint32(os.Getpid()),
 		list:    listProcessEntries,
 		kill:    terminateProcess,
-		service: stopWinDivertServices,
+		service: func() error { return stopWinDivertServices(log) },
+		log:     log,
 	})
 }
 
@@ -70,7 +72,10 @@ func terminateProcess(pid uint32) error {
 // Deleting it matters for updates: the next engine start installs the new
 // driver instead of reusing the previously registered one. Errors are
 // returned because a loaded driver keeps WinDivert64.sys locked.
-func stopWinDivertServices() error {
+func stopWinDivertServices(log logFn) error {
+	if log == nil {
+		log = noLogf
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -79,17 +84,28 @@ func stopWinDivertServices() error {
 
 	names, err := listDriverServices(m)
 	if err != nil {
+		log("windivert services: list drivers failed: %v", err)
 		return err
 	}
 	var firstErr error
+	matched := 0
+	stopped := 0
 	for _, name := range names {
 		if !isWinDivertServiceName(name) {
 			continue
 		}
-		if err := stopAndDeleteService(m, name); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("%s: %w", name, err)
+		matched++
+		if err := stopAndDeleteService(m, name); err != nil {
+			log("windivert service %s: stop/delete failed: %v", name, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", name, err)
+			}
+			continue
 		}
+		stopped++
+		log("windivert service %s: stopped and deleted", name)
 	}
+	log("windivert services: found=%d stopped=%d", matched, stopped)
 	return firstErr
 }
 

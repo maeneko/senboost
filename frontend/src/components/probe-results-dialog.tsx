@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -54,13 +54,194 @@ function describeResult(result: ProbeStrategyResult): { text: string; tone: Tone
   return { text: 'не все проверки пройдены', tone: 'muted' }
 }
 
+/* The breakpoint where the wide layout swaps the strategy cards for one dense
+   check table. It matches the shell's expanded Strategies breakpoint (900px):
+   narrower windows — including the compact 520/360 sizes and the intermediate
+   640–899px range — keep the adaptive card list unchanged. */
+const WIDE_QUERY = '(min-width: 900px)'
+
+function useWideTable(): boolean {
+  const [wide, setWide] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(WIDE_QUERY).matches,
+  )
+  useEffect(() => {
+    const query = window.matchMedia(WIDE_QUERY)
+    const sync = () => setWide(query.matches)
+    sync()
+    if (query.addEventListener) query.addEventListener('change', sync)
+    else query.addListener(sync)
+    return () => {
+      if (query.removeEventListener) query.removeEventListener('change', sync)
+      else query.removeListener(sync)
+    }
+  }, [])
+  return wide
+}
+
+interface ProbeColumn {
+  id: string
+  label: string
+  short: string
+}
+
+/* Table columns: the check suite in the order the results carry it (the first
+   result that mentions a check fixes its place; the column label is the full
+   check name, the header shows the familiar short form with the full label in
+   its tooltip). */
+function tableColumns(results: ProbeStrategyResult[]): ProbeColumn[] {
+  const columns: ProbeColumn[] = []
+  const seen = new Set<string>()
+  for (const result of results) {
+    for (const check of result.checks ?? []) {
+      if (seen.has(check.id)) continue
+      seen.add(check.id)
+      columns.push({ id: check.id, label: check.label, short: shortCheckLabel(check.label) })
+    }
+  }
+  return columns
+}
+
+/**
+ * Wide-window results: one dense table instead of a card per strategy.
+ * Rows are strategies (mark, name, verdict, score, and the strategy-level
+ * error when the helper sent one); columns are the check suite. Every check
+ * cell shows the verdict mark, the latency (or the reason when there was no
+ * answer) and, under it, the detail when both exist. Sticky header inside the
+ * scrolling body; long names and reasons wrap inside their column, so the
+ * table never scrolls sideways.
+ */
+function ProbeResultsTable({ results }: { results: ProbeStrategyResult[] }) {
+  const columns = useMemo(() => tableColumns(results), [results])
+
+  return (
+    <table className="probe-table">
+      <caption className="sr-only">
+        Результаты подбора по стратегиям: отметка, вердикт и оценка стратегии, затем по каждой
+        проверке — вердикт, время ответа и причина отказа
+      </caption>
+      <colgroup>
+        <col className="probe-table-col-name" />
+        {columns.map((column) => (
+          <col key={column.id} />
+        ))}
+      </colgroup>
+      <thead>
+        <tr>
+          <th scope="col" className="probe-table-th-name">
+            Стратегия
+          </th>
+          {columns.map((column) => (
+            <th key={column.id} scope="col" className="probe-table-th-check" title={column.label}>
+              <span className="probe-table-th-text">{column.short}</span>
+              <span className="sr-only"> — проверка</span>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {results.map((result) => {
+          const name = result.name || result.strategyId
+          const fullPass = result.started && result.total > 0 && result.score >= result.total
+          const verdict = describeResult(result)
+          const byId = new Map((result.checks ?? []).map((check) => [check.id, check] as const))
+          return (
+            <tr key={result.strategyId} className="probe-table-row">
+              <th scope="row" className="probe-table-strategy">
+                <div className="probe-table-strategy-row">
+                  <span
+                    className="probe-table-mark"
+                    data-tone={fullPass ? 'ok' : 'fail'}
+                    aria-hidden="true"
+                  >
+                    {fullPass ? <CheckIcon /> : <ZapIcon />}
+                  </span>
+                  <span className="probe-table-strategy-body">
+                    <span className="probe-result-name probe-table-name">{name}</span>
+                    <span className="probe-result-status probe-table-status" data-tone={verdict.tone}>
+                      {verdict.text}
+                    </span>
+                    {result.error ? <span className="probe-table-error">{result.error}</span> : null}
+                  </span>
+                  {result.total > 0 ? (
+                    <span
+                      className="probe-result-score probe-table-score"
+                      data-state={fullPass ? 'ok' : 'fail'}
+                      title={`пройдено ${result.score} из ${result.total} проверок`}
+                    >
+                      {result.score} из {result.total}
+                    </span>
+                  ) : null}
+                </div>
+              </th>
+              {columns.map((column) => {
+                const check = byId.get(column.id)
+                if (!check) {
+                  return (
+                    <td key={column.id} className="probe-table-cell" data-state="none">
+                      <span className="sr-only">нет данных</span>
+                      <span className="probe-table-empty" aria-hidden="true">
+                        —
+                      </span>
+                    </td>
+                  )
+                }
+                const tone = checkTone(check)
+                const latency = latencyText(check.latencyMs)
+                const hasLatency = latency !== '—'
+                const latencyPlain = latency.replace('\u00A0', ' ')
+                /* The cell's accessible sentence mirrors the cards: verdict,
+                   latency and the reason; the visible parts are repeated with
+                   aria-hidden so a screen reader hears it once. */
+                const spoken = `${checkVerdict(check)}${hasLatency ? `, ${latencyPlain}` : ''}${
+                  check.detail ? `: ${check.detail}` : ''
+                }`
+                const primary = hasLatency
+                  ? latencyPlain
+                  : check.detail
+                    ? check.detail
+                    : checkVerdict(check)
+                const extra = hasLatency && check.detail ? check.detail : null
+                return (
+                  <td
+                    key={column.id}
+                    className="probe-table-cell"
+                    data-state={tone}
+                    title={chipTitle(check)}
+                  >
+                    <span className="probe-table-verdict">
+                      <span className="probe-table-cell-mark" aria-hidden="true">
+                        {tone === 'ok' ? <CheckIcon /> : tone === 'fail' ? <CloseIcon /> : null}
+                      </span>
+                      <span className="sr-only">{spoken}</span>
+                      <span className="probe-table-cell-text" aria-hidden="true">
+                        {primary}
+                      </span>
+                    </span>
+                    {extra ? (
+                      <span className="probe-table-cell-detail" aria-hidden="true">
+                        {extra}
+                      </span>
+                    ) : null}
+                  </td>
+                )
+              })}
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
 /**
  * «Подробный результат»: the whole auto probe run in one scrollable modal.
- * Every strategy with a result is one block: the familiar compact overview
- * (round mark, name, score, short check chips) on top, then the detailed
- * list with full labels, verdicts, times and reasons. The card and list
- * behind are inert; Escape, the close button and the scrim all close it and
- * return focus to the trigger.
+ * On narrow and compact windows every strategy with a result is one card: the
+ * familiar compact overview (round mark, name, score, short check chips) on
+ * top, then the detailed list with full labels, verdicts, times and reasons.
+ * On wide windows (≥ 900px) the same data is one dense check table — one row
+ * per strategy, one column per check — in a near-full-screen sheet. The card
+ * and list behind are inert; Escape, the close button and the scrim all close
+ * it and return focus to the trigger.
  */
 export default function ProbeResultsDialog({ probe, onClose, returnFocusRef }: ProbeResultsDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null)
@@ -69,6 +250,7 @@ export default function ProbeResultsDialog({ probe, onClose, returnFocusRef }: P
   const results = probe.results ?? []
   const total = probe.total > 0 ? probe.total : results.length
   const status = probe.status
+  const wide = useWideTable()
 
   /* Mount: remember the focused control (the details button), make the app
      behind inert and stop the page behind from scrolling. Unmount: release
@@ -195,6 +377,8 @@ export default function ProbeResultsDialog({ probe, onClose, returnFocusRef }: P
         >
           {results.length === 0 ? (
             <p className="probe-results-empty">Результатов пока нет — запустите подбор стратегии.</p>
+          ) : wide ? (
+            <ProbeResultsTable results={results} />
           ) : (
             <ul className="probe-results-list">
               {results.map((result) => {
@@ -277,9 +461,18 @@ export default function ProbeResultsDialog({ probe, onClose, returnFocusRef }: P
                               <span className="probe-result-check-body">
                                 <span className="probe-result-check-line">
                                   <span className="probe-result-check-label">{check.label}</span>
-                                  <span className="probe-result-check-verdict">{checkVerdict(check)}</span>
-                                  <span className="probe-result-check-time">
-                                    {latency === '—' ? '—' : latency.replace('\u00A0', ' ')}
+                                  {/* Verdict + time travel together: on a wide
+                                      row they sit on the right of the label;
+                                      when the label is too long for one line
+                                      the pair wraps under it, right-aligned,
+                                      instead of squeezing the label into a
+                                      narrow column or dropping the time
+                                      alone. */}
+                                  <span className="probe-result-check-meta">
+                                    <span className="probe-result-check-verdict">{checkVerdict(check)}</span>
+                                    <span className="probe-result-check-time">
+                                      {latency === '—' ? '—' : latency.replace('\u00A0', ' ')}
+                                    </span>
                                   </span>
                                 </span>
                                 {check.detail ? (

@@ -3,9 +3,12 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/maeneko/senboost/internal/app/events"
+	"github.com/maeneko/senboost/internal/contract"
 )
 
 func TestAppDirOf(t *testing.T) {
@@ -312,5 +315,88 @@ func TestCleanupPayloadTempOnlyTouchesSystemTemp(t *testing.T) {
 	}
 	if isUnderTempDir("") {
 		t.Fatal("isUnderTempDir(\"\") = true, want false")
+	}
+}
+
+func TestUninstallInfoReportsServiceSupport(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "SenBoost")
+	t.Setenv("SENBOOST_INSTALL_TARGET", target)
+	service := NewSetupService(Deps{})
+
+	info := service.UninstallInfo()
+	wantSupported := runtime.GOOS == "windows"
+	if info.ServiceSupported != wantSupported {
+		t.Fatalf("ServiceSupported = %v, want %v", info.ServiceSupported, wantSupported)
+	}
+	if !wantSupported {
+		if info.ServiceInstalled || info.ServiceRunning || info.ServiceAutoStart {
+			t.Fatalf("service state on %s = installed:%v running:%v autoStart:%v, want all false",
+				runtime.GOOS, info.ServiceInstalled, info.ServiceRunning, info.ServiceAutoStart)
+		}
+	}
+	// Running and autoStart describe a registered service: neither can be
+	// true while the service is missing.
+	if !info.ServiceInstalled && (info.ServiceRunning || info.ServiceAutoStart) {
+		t.Fatalf("service state inconsistent without installation: %+v", info)
+	}
+
+	// An existing install marker must not lose the service fields.
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "install.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info = service.UninstallInfo()
+	if !info.Installed || info.ServiceSupported != wantSupported {
+		t.Fatalf("installed UninstallInfo() = %+v", info)
+	}
+	if !wantSupported && (info.ServiceInstalled || info.ServiceRunning || info.ServiceAutoStart) {
+		t.Fatalf("installed UninstallInfo() reports service state on %s: %+v", runtime.GOOS, info)
+	}
+}
+
+func TestServiceOnlyCommandsUnsupportedOutsideWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("non-Windows behaviour")
+	}
+	service := NewSetupService(Deps{Bus: events.New()})
+	for name, call := range map[string]func() (contract.SetupProgress, error){
+		"RemoveService":  service.RemoveService,
+		"InstallService": service.InstallService,
+		"EnableService":  service.EnableService,
+		"DisableService": service.DisableService,
+	} {
+		progress, err := call()
+		if err == nil {
+			t.Fatalf("%s() on %s returned nil error", name, runtime.GOOS)
+		}
+		if !strings.Contains(err.Error(), "служба поддерживается только в Windows") {
+			t.Fatalf("%s() error = %v", name, err)
+		}
+		if !progress.Done || progress.Error == "" {
+			t.Fatalf("%s() progress = %+v, want terminal error line", name, progress)
+		}
+	}
+}
+
+func TestServiceOnlyCommandsRequireInstalledApp(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows helper lookup")
+	}
+	t.Setenv("SENBOOST_INSTALL_TARGET", filepath.Join(t.TempDir(), "Missing"))
+	t.Setenv("SENBOOST_HELPER", "")
+	service := NewSetupService(Deps{Bus: events.New()})
+	if _, err := service.RemoveService(); err == nil {
+		t.Fatal("RemoveService() without an install returned nil")
+	}
+	if _, err := service.InstallService(); err == nil {
+		t.Fatal("InstallService() without an install returned nil")
+	}
+	if _, err := service.EnableService(); err == nil {
+		t.Fatal("EnableService() without an install returned nil")
+	}
+	if _, err := service.DisableService(); err == nil {
+		t.Fatal("DisableService() without an install returned nil")
 	}
 }

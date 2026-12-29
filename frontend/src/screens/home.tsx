@@ -4,6 +4,7 @@ import ErrorNotice from '../components/error-notice'
 import SoftHint from '../components/soft-hint'
 import { CheckIcon, ChevronIcon, ZapIcon } from '../components/icons'
 import { POWER_LABEL, STATE_LABEL, formatElapsed } from '../lib/engine-text'
+import { SERVICE_HOME_HINT, SERVICE_HOME_LABEL, type ServiceState } from '../lib/service-status'
 import type { EngineState, EngineStatus, StrategyInfo } from '../types'
 
 /** A live wall clock for the running timer; ticks once a second while started. */
@@ -37,6 +38,10 @@ interface HomeScreenProps {
   /* The strategy recommended by the finished auto probe (empty when there is
      none): the row shows the green check circle while it is the current one. */
   recommendedStrategyId?: string
+  /* Windows helper service state from the live UninstallInfo snapshot; null
+     on other platforms (or before the first answer), when the badge is not
+     shown at all. */
+  service: ServiceState | null
   /* Quiet transient line under the control card (the probe-busy refusal);
      an empty string leaves the reserved line silently empty. */
   hint: string
@@ -56,6 +61,7 @@ export default function HomeScreen({
   linkDown,
   senawgRunning,
   recommendedStrategyId,
+  service,
   hint,
   onToggle,
   onOpenStrategies,
@@ -103,7 +109,7 @@ export default function HomeScreen({
   const shown = notice && notice.message !== dismissed ? notice : null
 
   return (
-    <main className="screen">
+    <main className="screen home-screen">
       {shown ? (
         <div className="notice-overlay notice-overlay-top">
           <ErrorNotice {...shown} onClose={() => setDismissed(shown.message)} />
@@ -111,8 +117,19 @@ export default function HomeScreen({
       ) : null}
 
       <section className="card" aria-labelledby="status-title">
-        <div>
+        {/* The head shares one line between the section eyebrow and the
+            service badge (Windows only). The badge is a status chip with a
+            dot and a text label, never colour alone; without it the eyebrow
+            keeps its 16px line, with it the chip makes the row 20px and the
+            title's 4px top margin closes the difference, so the title, the
+            card and every card below stay exactly where they were. */}
+        <div className="status-head" data-service={service ?? 'none'}>
           <p className="eyebrow">Движок</p>
+          {service ? (
+            <span className="service-chip" data-state={service} title={SERVICE_HOME_HINT[service]}>
+              {SERVICE_HOME_LABEL[service]}
+            </span>
+          ) : null}
           <h1
             className="status-title"
             id="status-title"
@@ -138,7 +155,7 @@ export default function HomeScreen({
         <div className="power-actions">
           <PowerButton
             state={state}
-            disabled={busy || transitional || (senawgRunning && state !== 'on')}
+            disabled={busy || transitional || linkDown || (senawgRunning && state !== 'on')}
             onClick={onToggle}
             label={POWER_LABEL[state]}
           />

@@ -428,3 +428,60 @@
     margin-top: 2px;
   }
 }
+
+/* Wide window (≥ 900px): on the expanded Strategies screen the card spans the
+   whole column. The second row can afford the room: the two progress bars sit
+   side by side (each capped at 520px) and the six checks lay out in three
+   columns, so neither becomes one long line with the numbers far apart. */
+@media (min-width: 900px) {
+  .card.probe-card {
+    padding: 12px var(--space-5);
+  }
+
+  .probe-bars {
+    flex-direction: row;
+    gap: var(--space-5);
+  }
+
+  .probe-bar {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 520px;
+  }
+
+  .probe-checks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* From 1400px the details move beside the text: mark, title and hint, bars or
+   checks, then the actions — one row, nothing hanging at the ends of an empty
+   line. Without details (idle, error without results) the text takes both
+   middle columns. */
+@media (min-width: 1400px) {
+  .card.probe-card {
+    grid-template-columns: var(--probe-mark) minmax(0, 0.7fr) minmax(0, 1.3fr) auto;
+    column-gap: var(--space-4);
+    padding: 10px var(--space-5);
+  }
+
+  .card.probe-card:not([data-details]) .probe-body {
+    grid-column: 2 / 4;
+  }
+
+  .probe-details {
+    grid-column: 3;
+    grid-row: 1;
+    margin-top: 0;
+    align-self: center;
+  }
+
+  .probe-actions {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  .probe-checks {
+    max-width: 1080px;
+  }
+}

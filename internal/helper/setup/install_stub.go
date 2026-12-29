@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/maeneko/senboost/internal/appdir"
 )
 
 // ManifestName is the marker written into the install target.
@@ -68,6 +70,11 @@ func DefaultTarget() string {
 // Install copies the helper and writes the service stub + manifest. It is
 // idempotent: rerunning overwrites the binary and refreshes the manifest.
 func Install(opts Options) (Manifest, error) {
+	started := time.Now()
+	rep := opts.Progress
+	log := reporterLog(rep)
+	log("install start: %s", hostSummary())
+
 	target := opts.Target
 	if target == "" {
 		target = DefaultTarget()
@@ -76,30 +83,41 @@ func Install(opts Options) (Manifest, error) {
 	if source == "" {
 		exe, err := os.Executable()
 		if err != nil {
+			log("install: locate helper executable failed: %v", err)
 			return Manifest{}, fmt.Errorf("locate helper executable: %w", err)
 		}
 		source = exe
 	}
+	fail := func(err error) (Manifest, error) {
+		log("install failed: %v", err)
+		return Manifest{}, err
+	}
 
-	rep := opts.Progress
+	prevManifest, manifestErr := readManifest(target)
+	log("install target: %s exists=%v", target, dirExists(target))
+	log("%s", manifestSummary(prevManifest, manifestErr))
+	log("sources: helper=%s app=%s assets=%s", source, orNone(opts.AppSource), orNone(opts.AssetsDir))
+
 	rep.Step("prepare", 5, "проверка каталога установки")
 	binDir := filepath.Join(target, "bin")
 	for _, dir := range []string{target, binDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return Manifest{}, fmt.Errorf("create %s: %w", dir, err)
+			return fail(fmt.Errorf("create %s: %w", dir, err))
 		}
+		log("mkdir: %s ok", dir)
 	}
 	if err := checkWritable(target); err != nil {
-		return Manifest{}, fmt.Errorf("target is not writable: %w", err)
+		return fail(fmt.Errorf("target is not writable: %w", err))
 	}
+	log("writable check: %s ok", target)
 	if runtime.GOOS == "windows" {
-		if err := unregisterService(target); err != nil {
-			return Manifest{}, fmt.Errorf("stop helper service: %w", err)
+		if err := unregisterService(target, log); err != nil {
+			return fail(fmt.Errorf("stop helper service: %w", err))
 		}
 	}
 	rep.Step("stop-processes", 8, "остановка winws, WinDivert и senboost-helper")
-	if err := bypassProcessCleanup(); err != nil {
-		return Manifest{}, fmt.Errorf("stop bypass processes: %w", err)
+	if err := bypassProcessCleanup(log); err != nil {
+		return fail(fmt.Errorf("stop bypass processes: %w", err))
 	}
 
 	appName := "senboost"
@@ -112,26 +130,40 @@ func Install(opts Options) (Manifest, error) {
 	if opts.AppSource != "" {
 		appPath = filepath.Join(binDir, appName)
 		rep.Step("copy-app", 25, "копирование SenBoost")
-		if err := copyFileAtomic(opts.AppSource, appPath, 0o755); err != nil {
-			return Manifest{}, fmt.Errorf("copy app: %w", err)
+		written, copyErr := copyFileAtomicCount(opts.AppSource, appPath, 0o755)
+		if copyErr != nil {
+			log("copy app: %s -> %s failed after bytes=%d: %v", opts.AppSource, appPath, written, copyErr)
+			return fail(fmt.Errorf("copy app: %w", copyErr))
 		}
+		log("copy app: %s -> %s bytes=%d", opts.AppSource, appPath, written)
+		logFileDigest(log, "app binary", appPath)
 	} else {
 		rep.Step("copy-app", 25, "программа не указана — пропуск")
+		log("copy app: skipped (no app source)")
 	}
 	helperPath := filepath.Join(binDir, helperName)
 
 	rep.Step("copy-helper", 40, "копирование senboost-helper")
-	if err := copyFileAtomic(source, helperPath, 0o755); err != nil {
-		return Manifest{}, fmt.Errorf("copy helper: %w", err)
+	written, copyErr := copyFileAtomicCount(source, helperPath, 0o755)
+	if copyErr != nil {
+		log("copy helper: %s -> %s failed after bytes=%d: %v", source, helperPath, written, copyErr)
+		return fail(fmt.Errorf("copy helper: %w", copyErr))
 	}
+	log("copy helper: %s -> %s bytes=%d", source, helperPath, written)
+	logFileDigest(log, "helper binary", helperPath)
 
 	if opts.AssetsDir != "" {
 		rep.Step("copy-assets", 55, "копирование ресурсов")
-		if err := copyTree(opts.AssetsDir, filepath.Join(target, "assets")); err != nil {
-			return Manifest{}, fmt.Errorf("copy assets: %w", err)
+		assetsDst := filepath.Join(target, "assets")
+		files, bytes, copyErr := copyTreeStats(opts.AssetsDir, assetsDst)
+		if copyErr != nil {
+			log("copy assets: %s -> %s failed after files=%d bytes=%d: %v", opts.AssetsDir, assetsDst, files, bytes, copyErr)
+			return fail(fmt.Errorf("copy assets: %w", copyErr))
 		}
+		log("copy assets: %s -> %s files=%d bytes=%d", opts.AssetsDir, assetsDst, files, bytes)
 	} else {
 		rep.Step("copy-assets", 55, "ресурсы не указаны — пропуск")
+		log("copy assets: skipped (no assets dir)")
 	}
 
 	// The engine is optional: macOS builds ship without one, Linux carries
@@ -147,42 +179,57 @@ func Install(opts Options) (Manifest, error) {
 	rep.Step("copy-zapret2", 65, "копирование движка "+zapretLabel)
 	if zapretSrc == "" {
 		rep.Step("copy-zapret2", 65, "движок "+zapretLabel+" не найден — пропуск")
-	} else if err := copyTree(zapretSrc, filepath.Join(target, "zapret2")); err != nil {
-		return Manifest{}, fmt.Errorf("copy zapret2: %w", err)
-	} else if runtime.GOOS == "linux" {
-		for _, rel := range []string{
-			"zapret-rust",
-			filepath.Join("cache", "bin2", "nfqws2"),
-			filepath.Join("cache", "bin", "nfqws"),
-		} {
-			p := filepath.Join(target, "zapret2", rel)
-			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
-				if chmodErr := os.Chmod(p, info.Mode().Perm()|0o755); chmodErr != nil {
-					return Manifest{}, fmt.Errorf("chmod %s: %w", rel, chmodErr)
+		log("copy %s: source not found (assets=%s) — skipped", zapretLabel, orNone(opts.AssetsDir))
+	} else {
+		zapretDst := filepath.Join(target, "zapret2")
+		files, bytes, treeErr := copyTreeStats(zapretSrc, zapretDst)
+		if treeErr != nil {
+			log("copy %s: %s -> %s failed after files=%d bytes=%d: %v", zapretLabel, zapretSrc, zapretDst, files, bytes, treeErr)
+			return fail(fmt.Errorf("copy zapret2: %w", treeErr))
+		}
+		log("copy %s: %s -> %s files=%d bytes=%d", zapretLabel, zapretSrc, zapretDst, files, bytes)
+		if runtime.GOOS == "linux" {
+			for _, rel := range []string{
+				"zapret-rust",
+				filepath.Join("cache", "bin2", "nfqws2"),
+				filepath.Join("cache", "bin", "nfqws"),
+			} {
+				p := filepath.Join(target, "zapret2", rel)
+				if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+					if chmodErr := os.Chmod(p, info.Mode().Perm()|0o755); chmodErr != nil {
+						return fail(fmt.Errorf("chmod %s: %w", rel, chmodErr))
+					}
+					log("chmod +x: %s ok", p)
 				}
 			}
-		}
-	} else if runtime.GOOS == "windows" {
-		if err := ensureWindowsUserLists(filepath.Join(target, "zapret2")); err != nil {
-			return Manifest{}, fmt.Errorf("prepare zapret2 lists: %w", err)
+		} else if runtime.GOOS == "windows" {
+			listsDir := filepath.Join(target, "zapret2", "lists")
+			if err := ensureWindowsUserLists(filepath.Join(target, "zapret2")); err != nil {
+				return fail(fmt.Errorf("prepare zapret2 lists: %w", err))
+			}
+			log("zapret2 user lists ensured: %s (%d files)", listsDir, len(zapretUserLists))
 		}
 	}
 
-	rep.Step("service", 75, "регистрация заглушки службы")
-	servicePath, live, err := writeServiceStub(target, helperPath)
+	rep.Step("service", 75, "регистрация службы")
+	servicePath, live, err := writeServiceStub(target, helperPath, log)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("write service stub: %w", err)
+		return fail(fmt.Errorf("register service: %w", err))
 	}
 
 	shortcuts := false
 	if opts.Shortcuts && runtime.GOOS == "windows" {
 		if appPath == "" {
-			return Manifest{}, errors.New("create shortcuts: app binary is not installed")
+			return fail(errors.New("create shortcuts: app binary is not installed"))
 		}
 		rep.Step("shortcuts", 80, "создание ярлыков")
+		links := windowsShortcutLinks(opts.DesktopShortcut)
+		log("shortcuts: creating %d link(s): %s", len(links), joinLimited(links, 5))
 		if err := createWindowsShortcuts(appPath, filepath.Dir(appPath), opts.DesktopShortcut); err != nil {
-			return Manifest{}, fmt.Errorf("create shortcuts: %w", err)
+			log("shortcuts: create failed: %v", err)
+			return fail(fmt.Errorf("create shortcuts: %w", err))
 		}
+		log("shortcuts: created: %s", joinLimited(links, 5))
 		shortcuts = true
 	}
 
@@ -201,37 +248,58 @@ func Install(opts Options) (Manifest, error) {
 	rep.Step("manifest", 92, "запись install.json")
 	data, err := jsonMarshalIndent(manifest)
 	if err != nil {
-		return Manifest{}, err
+		return fail(err)
 	}
-	if err := writeAtomic(filepath.Join(target, ManifestName), data, 0o644); err != nil {
-		return Manifest{}, fmt.Errorf("write manifest: %w", err)
+	manifestPath := filepath.Join(target, ManifestName)
+	if err := writeAtomic(manifestPath, data, 0o644); err != nil {
+		log("write manifest: %s failed: %v", manifestPath, err)
+		return fail(fmt.Errorf("write manifest: %w", err))
 	}
+	log("manifest: wrote %s version=%s helperPath=%s servicePath=%q serviceLive=%v shortcuts=%v",
+		manifestPath, manifest.Version, manifest.HelperPath, manifest.ServicePath, manifest.ServiceLive, manifest.Shortcuts)
 
 	rep.Step("install", 100, "установка завершена")
+	log("install finished: target=%s version=%s serviceLive=%v shortcuts=%v elapsed=%s",
+		target, manifest.Version, manifest.ServiceLive, manifest.Shortcuts, elapsedSince(started))
 	return manifest, nil
 }
 
 // Remove undoes Install. Missing artifacts are ignored; unrelated files in
 // the target directory are left alone.
 func Remove(opts Options) error {
+	started := time.Now()
 	target := opts.Target
 	if target == "" {
 		target = DefaultTarget()
 	}
 	rep := opts.Progress
+	log := reporterLog(rep)
+	log("remove start: %s", hostSummary())
+	log("remove target: %s exists=%v", target, dirExists(target))
+
 	rep.Step("prepare", 5, "проверка каталога установки")
-	if err := unregisterService(target); err != nil {
+	if err := unregisterService(target, log); err != nil {
+		log("remove failed: %v", err)
 		return err
 	}
 	rep.Step("stop-service", 12, "остановка службы")
 	rep.Step("stop-processes", 14, "остановка winws, WinDivert и senboost-helper")
-	if err := bypassProcessCleanup(); err != nil {
+	if err := bypassProcessCleanup(log); err != nil {
+		log("remove failed: %v", err)
 		return fmt.Errorf("stop bypass processes: %w", err)
 	}
 
 	var previous Manifest
 	if data, err := os.ReadFile(filepath.Join(target, ManifestName)); err == nil {
-		_ = json.Unmarshal(data, &previous)
+		if unmarshalErr := json.Unmarshal(data, &previous); unmarshalErr == nil {
+			log("%s", manifestSummaryLabel("previous manifest", previous, nil))
+		} else {
+			log("previous manifest unreadable: %v", unmarshalErr)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		log("previous manifest: none")
+	} else {
+		log("previous manifest: unreadable (%v)", err)
 	}
 
 	// The installer copies the GUI, helper, assets, engine and service stub;
@@ -248,6 +316,8 @@ func Remove(opts Options) error {
 	cleanupPending := false
 	for i, p := range paths {
 		rep.Step("remove-files", 20+i*9, "удаление "+filepath.Base(p))
+		_, statErr := os.Stat(p)
+		existed := statErr == nil
 		if err := os.RemoveAll(p); err != nil {
 			// Windows locks running executables and loaded drivers: the GUI
 			// and this helper live in bin, and WinDivert's driver may still be
@@ -256,19 +326,28 @@ func Remove(opts Options) error {
 			if runtime.GOOS == "windows" {
 				if !cleanupPending {
 					if schedErr := scheduleWindowsCleanup(target); schedErr != nil {
+						log("remove path %s: failed: %v (cleanup script could not start: %v)", p, err, schedErr)
 						return fmt.Errorf("remove %s: %w", p, err)
 					}
 					cleanupPending = true
 				}
+				log("remove path %s: failed (%v) — deferred to background cleanup", p, err)
 				continue
 			}
+			log("remove path %s: failed: %v", p, err)
 			return fmt.Errorf("remove %s: %w", p, err)
+		}
+		if existed {
+			log("remove path %s: removed", p)
+		} else {
+			log("remove path %s: not present", p)
 		}
 	}
 
 	if runtime.GOOS == "windows" && previous.Shortcuts {
 		rep.Step("remove-shortcuts", 76, "удаление ярлыков")
-		if err := removeWindowsShortcuts(); err != nil {
+		if err := removeWindowsShortcuts(log); err != nil {
+			log("remove shortcuts failed: %v", err)
 			return fmt.Errorf("remove shortcuts: %w", err)
 		}
 	}
@@ -276,131 +355,69 @@ func Remove(opts Options) error {
 		rep.Step("remove-cleanup", 84, "очистка файлов после выхода из программы")
 	}
 	rep.Step("remove-manifest", 92, "удаление "+ManifestName)
-	if err := os.RemoveAll(filepath.Join(target, ManifestName)); err != nil {
+	manifestPath := filepath.Join(target, ManifestName)
+	if err := os.RemoveAll(manifestPath); err != nil {
+		log("remove manifest %s: failed: %v", manifestPath, err)
 		return fmt.Errorf("remove %s: %w", ManifestName, err)
+	}
+	log("remove manifest %s: removed", manifestPath)
+	// Uninstall logging goes to the temp diagnostic copy only, so the old
+	// target log from previous installs/updates is stale: delete it so the
+	// target folder can be removed cleanly below. Best-effort; a leftover log
+	// must not fail the removal.
+	oldTargetLog := filepath.Join(target, InstallerLogName)
+	if rmErr := os.Remove(oldTargetLog); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		log("old target installer.log %s: delete failed (ignored): %v", oldTargetLog, rmErr)
+	} else if rmErr == nil {
+		log("old target installer.log %s: removed", oldTargetLog)
+	} else {
+		log("old target installer.log %s: not present", oldTargetLog)
+	}
+	if runtime.GOOS == "windows" {
+		// The service took this SID from the state dir to admit the desktop
+		// user to its pipe; with the service gone it must not linger. User
+		// config in the same directory (engine.json, ui.json) stays.
+		sidPath := appdir.PipeUserSIDPath()
+		if rmErr := os.Remove(sidPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			log("pipe-user.sid %s: delete failed (ignored): %v", sidPath, rmErr)
+		} else if rmErr == nil {
+			log("pipe-user.sid %s: removed", sidPath)
+		} else {
+			log("pipe-user.sid %s: not present", sidPath)
+		}
+		log("kept user config in state dir: engine.json, ui.json")
 	}
 
 	// Remove the target only when it is empty: never delete unrelated data.
 	if !cleanupPending {
-		if entries, err := os.ReadDir(target); err == nil && len(entries) == 0 {
-			_ = os.Remove(target)
+		entries, readErr := os.ReadDir(target)
+		if readErr == nil && len(entries) == 0 {
+			if rmErr := os.Remove(target); rmErr != nil {
+				log("remove target dir %s: failed (ignored): %v", target, rmErr)
+			} else {
+				log("remove target dir %s: removed (was empty)", target)
+			}
+		} else if readErr == nil {
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			log("remove target dir %s: kept (%d entries: %s)", target, len(entries), joinLimited(names, 8))
+		} else {
+			log("remove target dir %s: not present (%v)", target, readErr)
 		}
+	} else {
+		log("remove target dir %s: deferred to background cleanup", target)
 	}
 	rep.Step("remove", 100, "удаление завершено")
+	log("remove finished: target=%s elapsed=%s", target, elapsedSince(started))
 	return nil
 }
 
-// writeServiceStub writes a platform service definition into the target and
-// optionally activates it when an explicit env flag is set. Activation is
-// deliberately off by default: the skeleton must be testable without root.
-func writeServiceStub(target, helperPath string) (path string, live bool, err error) {
-	switch runtime.GOOS {
-	case "darwin":
-		dir := filepath.Join(target, "launchd")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", false, err
-		}
-		path = filepath.Join(dir, "com.senboost.helper.plist")
-		content := launchDaemonPlist(helperPath)
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			return "", false, err
-		}
-		if os.Getenv("SENBOOST_ENABLE_LAUNCHD") == "1" {
-			if err := activateDarwinService(path); err != nil {
-				return path, false, err
-			}
-			return path, true, nil
-		}
-		return path, false, nil
-
-	case "windows":
-		dir := filepath.Join(target, "service")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", false, err
-		}
-		path = filepath.Join(dir, "install-service.cmd")
-		content := fmt.Sprintf("@echo off\r\nsc create SenBoostHelper binPath= \"\\\"%s\\\" serve --engine=auto\" start= auto\r\nsc start SenBoostHelper\r\n", helperPath)
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			return "", false, err
-		}
-		if os.Getenv("SENBOOST_ENABLE_SERVICE") == "1" {
-			cmd := exec.Command("cmd", "/C", path)
-			hideConsole(cmd)
-			if err := cmd.Run(); err != nil {
-				return path, false, err
-			}
-			return path, true, nil
-		}
-		return path, false, nil
-
-	default:
-		dir := filepath.Join(target, "systemd")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", false, err
-		}
-		path = filepath.Join(dir, "senboost-helper.service")
-		content := fmt.Sprintf(`[Unit]
-Description=SenBoost privileged helper
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=%s serve --engine=auto
-Restart=on-failure
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
-`, helperPath)
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			return "", false, err
-		}
-		if os.Getenv("SENBOOST_ENABLE_SYSTEMD") == "1" {
-			dst := "/etc/systemd/system/senboost-helper.service"
-			if err := copyFileAtomic(path, dst, 0o644); err != nil {
-				return path, false, err
-			}
-			if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
-				return path, false, err
-			}
-			if err := exec.Command("systemctl", "enable", "--now", "senboost-helper.service").Run(); err != nil {
-				return path, false, err
-			}
-			return path, true, nil
-		}
-		return path, false, nil
-	}
-}
-
-func unregisterService(target string) error {
-	switch runtime.GOOS {
-	case "darwin":
-		if os.Getenv("SENBOOST_ENABLE_LAUNCHD") != "1" {
-			return nil
-		}
-		_ = exec.Command("launchctl", "bootout", "system/com.senboost.helper").Run()
-		return os.Remove("/Library/LaunchDaemons/com.senboost.helper.plist")
-	case "windows":
-		if os.Getenv("SENBOOST_ENABLE_SERVICE") != "1" {
-			return nil
-		}
-		stop := exec.Command("sc", "stop", "SenBoostHelper")
-		hideConsole(stop)
-		_ = stop.Run()
-		remove := exec.Command("sc", "delete", "SenBoostHelper")
-		hideConsole(remove)
-		_ = remove.Run()
-		return nil
-	default:
-		if os.Getenv("SENBOOST_ENABLE_SYSTEMD") != "1" {
-			return nil
-		}
-		_ = exec.Command("systemctl", "disable", "--now", "senboost-helper.service").Run()
-		_ = os.Remove("/etc/systemd/system/senboost-helper.service")
-		_ = exec.Command("systemctl", "daemon-reload").Run()
-		return nil
-	}
-}
+// writeServiceStub and unregisterService are platform-specific: Windows
+// registers the real SenBoostHelper service through the SCM (service_windows.go),
+// while darwin and linux keep writing the launchd/systemd definitions behind
+// explicit env flags (service_other.go).
 
 func activateDarwinService(plist string) error {
 	const dst = "/Library/LaunchDaemons/com.senboost.helper.plist"
@@ -430,10 +447,9 @@ func launchDaemonPlist(helperPath string) string {
 `, xmlEscape(helperPath))
 }
 
-func createWindowsShortcuts(appPath, workingDir string, desktop bool) error {
-	if runtime.GOOS != "windows" {
-		return nil
-	}
+// windowsShortcutLinks returns the shortcut paths setup manages: the Start
+// Menu link and, when desktop is set, the public desktop link.
+func windowsShortcutLinks(desktop bool) []string {
 	var links []string
 	if programData := os.Getenv("ProgramData"); programData != "" {
 		links = append(links, filepath.Join(programData, "Microsoft", "Windows", "Start Menu", "Programs", "SenBoost.lnk"))
@@ -443,6 +459,14 @@ func createWindowsShortcuts(appPath, workingDir string, desktop bool) error {
 			links = append(links, filepath.Join(public, "Desktop", "SenBoost.lnk"))
 		}
 	}
+	return links
+}
+
+func createWindowsShortcuts(appPath, workingDir string, desktop bool) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	links := windowsShortcutLinks(desktop)
 	if len(links) == 0 {
 		return errors.New("no shortcut directories in environment")
 	}
@@ -496,21 +520,23 @@ func psQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-func removeWindowsShortcuts() error {
+func removeWindowsShortcuts(log logFn) error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	var links []string
-	if programData := os.Getenv("ProgramData"); programData != "" {
-		links = append(links, filepath.Join(programData, "Microsoft", "Windows", "Start Menu", "Programs", "SenBoost.lnk"))
+	if log == nil {
+		log = noLogf
 	}
-	if public := os.Getenv("PUBLIC"); public != "" {
-		links = append(links, filepath.Join(public, "Desktop", "SenBoost.lnk"))
-	}
-	for _, link := range links {
-		if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+	for _, link := range windowsShortcutLinks(true) {
+		if err := os.Remove(link); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				log("remove shortcut %s: failed: %v", link, err)
+				return err
+			}
+			log("remove shortcut %s: not present", link)
+			continue
 		}
+		log("remove shortcut %s: removed", link)
 	}
 	return nil
 }
@@ -693,17 +719,24 @@ func findZapretRustSource(assetsDir string) string {
 }
 
 func copyTree(src, dst string) error {
+	_, _, err := copyTreeStats(src, dst)
+	return err
+}
+
+// copyTreeStats copies src to dst and reports how many files and bytes were
+// written, for the bounded installer.log summary (never a per-file dump).
+func copyTreeStats(src, dst string) (files int, bytes int64, err error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return 0, 0, nil
 		}
-		return err
+		return 0, 0, err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", src)
+		return 0, 0, fmt.Errorf("%s is not a directory", src)
 	}
-	return filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
+	err = filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -728,52 +761,67 @@ func copyTree(src, dst string) error {
 				perm |= 0o111
 			}
 		}
-		return copyFileAtomic(path, target, perm)
+		written, copyErr := copyFileAtomicCount(path, target, perm)
+		if copyErr != nil {
+			return copyErr
+		}
+		files++
+		bytes += written
+		return nil
 	})
+	return files, bytes, err
 }
 
 func copyFileAtomic(src, dst string, perm os.FileMode) error {
+	_, err := copyFileAtomicCount(src, dst, perm)
+	return err
+}
+
+// copyFileAtomicCount copies like copyFileAtomic and reports the bytes written
+// (0 when src and dst are the same file).
+func copyFileAtomicCount(src, dst string, perm os.FileMode) (int64, error) {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if dstInfo, err := os.Stat(dst); err == nil && os.SameFile(srcInfo, dstInfo) {
-		return nil
+		return 0, nil
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer in.Close()
 
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".*.tmp")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	name := tmp.Name()
 	cleanup := func() { _ = os.Remove(name) }
-	if _, err := io.Copy(tmp, in); err != nil {
+	written, err := io.Copy(tmp, in)
+	if err != nil {
 		_ = tmp.Close()
 		cleanup()
-		return err
+		return written, err
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		cleanup()
-		return err
+		return written, err
 	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
-		return err
+		return written, err
 	}
 	if err := replaceFile(name, dst); err != nil {
 		cleanup()
-		return err
+		return written, err
 	}
-	return nil
+	return written, nil
 }
 
 func jsonMarshalIndent(v any) ([]byte, error) {

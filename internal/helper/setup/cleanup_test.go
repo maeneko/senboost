@@ -2,15 +2,35 @@ package setup
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/maeneko/senboost/internal/appdir"
 )
 
 // Existing Install/Remove tests exercise temp directories, not the machine's
-// real engine; keep the platform cleanup hook inert unless a test opts in.
+// real engine or the SCM; keep the platform cleanup hook inert unless a test
+// opts in, and never register/delete real services (Windows CI runs as admin).
 func TestMain(m *testing.M) {
-	bypassProcessCleanup = func() error { return nil }
+	bypassProcessCleanup = func(logFn) error { return nil }
+	if os.Getenv(EnvSetupNoService) == "" {
+		_ = os.Setenv(EnvSetupNoService, "1")
+	}
+	// Keep the temp diagnostic installer log out of the real temp directory
+	// during tests unless a test overrides it.
+	if os.Getenv(appdir.EnvInstallerDiagLog) == "" {
+		diagDir, err := os.MkdirTemp("", "senboost-test-diag-*")
+		if err == nil {
+			_ = os.Setenv(appdir.EnvInstallerDiagLog, filepath.Join(diagDir, "diag.log"))
+			code := m.Run()
+			_ = os.RemoveAll(diagDir)
+			os.Exit(code)
+		}
+	}
 	os.Exit(m.Run())
 }
 
@@ -188,7 +208,7 @@ func TestInstallAndRemoveStopBypassProcesses(t *testing.T) {
 	t.Cleanup(func() { bypassProcessCleanup = original })
 
 	calls := 0
-	bypassProcessCleanup = func() error {
+	bypassProcessCleanup = func(logFn) error {
 		calls++
 		return nil
 	}
@@ -211,7 +231,7 @@ func TestInstallStopsBeforeTouchingFiles(t *testing.T) {
 	original := bypassProcessCleanup
 	t.Cleanup(func() { bypassProcessCleanup = original })
 
-	bypassProcessCleanup = func() error { return errors.New("helper still running") }
+	bypassProcessCleanup = func(logFn) error { return errors.New("helper still running") }
 	target := t.TempDir()
 	if _, err := Install(Options{Target: target, Version: "test"}); err == nil {
 		t.Fatal("Install() succeeded although cleanup failed")
@@ -221,5 +241,83 @@ func TestInstallStopsBeforeTouchingFiles(t *testing.T) {
 	}
 	if err := Remove(Options{Target: target}); err == nil {
 		t.Fatal("Remove() succeeded although cleanup failed")
+	}
+}
+
+func TestRunBypassCleanupLogsDetails(t *testing.T) {
+	entries := []processEntry{
+		{PID: 50, Name: "senboost-helper.exe"}, // self, never touched
+		{PID: 70, Name: "winws.exe"},
+		{PID: 80, Name: "winws2.exe"},
+	}
+	var logs []string
+	serviceCalled := false
+	err := runBypassCleanup(cleanupEnv{
+		selfPID: 50,
+		list:    func() ([]processEntry, error) { return append([]processEntry(nil), entries...), nil },
+		kill: func(pid uint32) error {
+			kept := entries[:0]
+			for _, entry := range entries {
+				if entry.PID != pid {
+					kept = append(kept, entry)
+				}
+			}
+			entries = kept
+			return nil
+		},
+		service: func() error {
+			serviceCalled = true
+			return nil
+		},
+		sleep:   func(time.Duration) {},
+		timeout: time.Second,
+		log:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	})
+	if err != nil {
+		t.Fatalf("runBypassCleanup() error: %v", err)
+	}
+	if !serviceCalled {
+		t.Fatal("service stop was not called")
+	}
+	joined := strings.Join(logs, "\n")
+	for _, want := range []string{
+		"bypass cleanup: terminating 2 process(es): winws.exe(pid=70), winws2.exe(pid=80)",
+		"bypass cleanup: processes terminated=2 killFailures=0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("cleanup log missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "senboost-helper.exe") {
+		t.Fatalf("cleanup log mentions the helper itself (self PID):\n%s", joined)
+	}
+}
+
+func TestRunBypassCleanupLogsFailureDetails(t *testing.T) {
+	var logs []string
+	err := runBypassCleanup(cleanupEnv{
+		selfPID: 50,
+		list:    func() ([]processEntry, error) { return []processEntry{{PID: 70, Name: "winws2.exe"}}, nil },
+		kill:    func(uint32) error { return errors.New("access denied") },
+		service: func() error {
+			t.Fatal("service stop must not run while a bypass process survives")
+			return nil
+		},
+		sleep:   func(time.Duration) {},
+		timeout: time.Millisecond,
+		log:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	})
+	if err == nil {
+		t.Fatal("runBypassCleanup() succeeded with a surviving process")
+	}
+	joined := strings.Join(logs, "\n")
+	for _, want := range []string{
+		"bypass cleanup: terminating 1 process(es): winws2.exe(pid=70)",
+		"bypass cleanup: terminate winws2.exe(pid=70) failed: access denied",
+		"bypass cleanup: processes still running after",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("failure cleanup log missing %q:\n%s", want, joined)
+		}
 	}
 }

@@ -358,6 +358,10 @@ export default function ProbeCard({
     bar.max > 0 ? Math.min(100, Math.max(0, Math.round((bar.value / bar.max) * 100))) : 0
   const hasResults = (probe.results?.length ?? 0) > 0
   const checks = hideChecks ? [] : view.checks
+  /* Whether a second row (bars or checks) exists; the wide layout moves it
+     beside the text instead of under it and lets the text use both middle
+     columns when it is absent. */
+  const hasDetails = view.bars.length > 0 || checks.length > 0
 
   return (
     <section
@@ -367,6 +371,7 @@ export default function ProbeCard({
       aria-busy={view.key === 'running' || undefined}
       data-state={view.key}
       data-tone={view.tone}
+      data-details={hasDetails ? 'true' : undefined}
       tabIndex={-1}
     >
       <span className="probe-mark" aria-hidden="true">
@@ -386,7 +391,7 @@ export default function ProbeCard({
         <p className="probe-hint">{view.hint}</p>
       </div>
 
-      {view.bars.length > 0 || checks.length > 0 ? (
+      {hasDetails ? (
         <div className="probe-details">
           {view.bars.length > 0 ? (
             <div className="probe-bars">

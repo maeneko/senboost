@@ -29,6 +29,13 @@ export type LabProbeCommand =
   | 'done-partial'
   | 'cancelled'
   | 'error'
+  | 'long'
+  | 'start-fail'
+/** Windows helper service scenario: active (running + autostart), manual
+    (running, no autostart), stopped (installed + autostart, not running),
+    disabled (installed, not running, start type disabled — what the Settings
+    switch produces when turned off), missing (not registered). */
+export type LabServiceCommand = 'active' | 'manual' | 'stopped' | 'disabled' | 'missing'
 
 /** Commands the panel sends into the iframe. */
 export type LabCommandBody =
@@ -40,6 +47,8 @@ export type LabCommandBody =
   | { type: 'lab:set-setup-fail'; enabled: boolean }
   | { type: 'lab:set-uninstall-fail'; enabled: boolean }
   | { type: 'lab:set-installed'; installed: boolean }
+  | { type: 'lab:set-service'; state: LabServiceCommand }
+  | { type: 'lab:set-service-fail'; enabled: boolean }
   | { type: 'lab:set-senawg'; enabled: boolean }
   | { type: 'lab:set-update'; state: LabUpdateCommand }
   | { type: 'lab:set-probe'; state: LabProbeCommand }
@@ -61,6 +70,12 @@ export interface LabSnapshot {
   setupFail: boolean
   uninstallFail: boolean
   installed: boolean
+  /** Windows helper service: the current scenario, whether this platform has
+      the service at all (`?service=off` renders the non-Windows UI) and the
+      failure injector. */
+  service: LabServiceCommand
+  serviceSupported: boolean
+  serviceFail: boolean
   senawgRunning: boolean
   update: UpdateState
   probe: ProbeState

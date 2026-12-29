@@ -258,6 +258,10 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
+// consoleHelperBlockedByService is serviceOwnsPipe in production; tests swap
+// it to exercise the Windows service gate on any platform.
+var consoleHelperBlockedByService = serviceOwnsPipe
+
 // maybeSpawn starts the helper when none is running. On Windows the helper is
 // launched elevated (hidden through UAC) because winws2 needs administrator
 // rights; on other platforms it stays a sibling development process. The
@@ -265,6 +269,18 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 func (c *Client) maybeSpawn(ctx context.Context) error {
 	if c.noSpawn || c.spawnOff.Load() {
 		return errors.New("helper auto-spawn disabled")
+	}
+	// Windows service ownership: when SenBoostHelper is installed and running,
+	// starting, or stopped with automatic start (the SCM may be starting it at
+	// boot or after a crash recovery), the service owns the helper pipe.
+	// Spawning a console helper now would race it for the pipe: one of the two
+	// fails and the failed one flaps, every retry adds another UAC prompt, and
+	// every logged-in GUI could spawn its own competing process. Leave the
+	// pipe to the service: connect() keeps the original dial error and the
+	// reconnect loop simply retries dialing until the service is listening.
+	// lastSpawn is not touched, so the throttle does not apply to this case.
+	if consoleHelperBlockedByService() {
+		return errors.New("helper service is managed by Windows")
 	}
 	c.spawnMu.Lock()
 	defer c.spawnMu.Unlock()

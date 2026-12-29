@@ -28,4 +28,28 @@ export interface UninstallInfo {
     "installed": boolean;
     "target": string;
     "platform": string;
+
+    /**
+     * ServiceSupported is true on Windows, the only platform where the helper
+     * runs as a service the settings screen can install or remove on its own.
+     */
+    "serviceSupported": boolean;
+
+    /**
+     * ServiceInstalled reports whether the Windows helper service is
+     * currently registered with the SCM.
+     */
+    "serviceInstalled": boolean;
+
+    /**
+     * ServiceRunning reports whether the registered service is currently
+     * running; false when it is not installed or stopped.
+     */
+    "serviceRunning": boolean;
+
+    /**
+     * ServiceAutoStart reports whether the registered service starts
+     * automatically at boot.
+     */
+    "serviceAutoStart": boolean;
 }

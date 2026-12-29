@@ -19,6 +19,26 @@ import * as contract$0 from "../../contract/models.js";
 import * as $models from "./models.js";
 
 /**
+ * DisableService turns the Windows helper service off via an elevated
+ * `senboost-helper service-disable`: the service is stopped and its start
+ * type disabled so Windows does not start it at boot. The service stays
+ * registered, so EnableService can turn it back on; app files, shortcuts,
+ * launch-at-login setting and configuration stay untouched.
+ */
+export function DisableService(): $CancellablePromise<contract$0.SetupProgress> {
+    return $Call.ByID(4190108506);
+}
+
+/**
+ * EnableService turns an installed Windows helper service back on via an
+ * elevated `senboost-helper service-enable`: automatic start at boot and
+ * running now. The registration, app files and configuration stay untouched.
+ */
+export function EnableService(): $CancellablePromise<contract$0.SetupProgress> {
+    return $Call.ByID(4224481881);
+}
+
+/**
  * EnterApp turns a successful standalone setup window into the main app in
  * place: it starts the helper link and tray and releases the setup mode.
  * In a window that was already the app (update/reinstall from maintenance
@@ -37,6 +57,15 @@ export function EnterApp(): $CancellablePromise<void> {
  */
 export function Install(target: string, desktopShortcut: boolean): $CancellablePromise<contract$0.SetupProgress> {
     return $Call.ByID(1716557356, target, desktopShortcut);
+}
+
+/**
+ * InstallService (re)registers and starts only the Windows helper service via
+ * an elevated `senboost-helper service-install`. The app files and
+ * configuration are not copied or changed.
+ */
+export function InstallService(): $CancellablePromise<contract$0.SetupProgress> {
+    return $Call.ByID(1500487007);
 }
 
 /**
@@ -62,6 +91,23 @@ export function Mode(): $CancellablePromise<$models.SetupModeInfo> {
  */
 export function PickFolder(current: string): $CancellablePromise<string> {
     return $Call.ByID(3012870264, current);
+}
+
+/**
+ * RemoveService stops and deletes only the Windows helper service via an
+ * elevated `senboost-helper service-remove`. The installed app, its files,
+ * shortcuts, launch-at-login setting and configuration stay untouched.
+ */
+export function RemoveService(): $CancellablePromise<contract$0.SetupProgress> {
+    return $Call.ByID(3731345928);
+}
+
+/**
+ * SetInstallerDir records the folder the setup file was launched from so a
+ * first install writes installer.log next to it. An empty value clears it.
+ */
+export function SetInstallerDir(dir: string): $CancellablePromise<void> {
+    return $Call.ByID(627640480, dir);
 }
 
 /**

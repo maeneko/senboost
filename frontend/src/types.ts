@@ -107,6 +107,16 @@ export interface UninstallInfo {
   installed: boolean
   target: string
   platform: string
+  /* Windows only: the SCM helper service can be removed and re-installed from
+     Settings. False on macOS/Linux, where the service row and the Home badge
+     are hidden. */
+  serviceSupported: boolean
+  /* Whether the helper service is registered right now (Windows only). */
+  serviceInstalled: boolean
+  /* Whether the registered SCM service is in the running state right now. */
+  serviceRunning: boolean
+  /* Whether the SCM start type is automatic (the service starts with Windows). */
+  serviceAutoStart: boolean
 }
 
 export interface StrategyInfo {

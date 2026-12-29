@@ -17,6 +17,9 @@ func TestOpenDefaultsAndPersist(t *testing.T) {
 	if got := store.Get().StrategyID; got != DefaultStrategyID {
 		t.Fatalf("default strategy = %q", got)
 	}
+	if got := store.Get().RecommendedStrategyID; got != "" {
+		t.Fatalf("default recommended strategy = %q, want empty", got)
+	}
 	if got := store.Get().GameFilter; got != contract.DefaultGameFilterSettings() {
 		t.Fatalf("default gameFilter = %+v, want %+v", got, contract.DefaultGameFilterSettings())
 	}
@@ -204,6 +207,82 @@ func TestSetGameFilterRollsBackOnSaveFailure(t *testing.T) {
 	}
 	if got := store.Get().GameFilter; got != initial {
 		t.Fatalf("gameFilter after failed save = %+v, want rollback to %+v", got, initial)
+	}
+}
+
+func TestRecommendedStrategyDefaultsEmptyAndPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().RecommendedStrategyID; got != "" {
+		t.Fatalf("default recommended strategy = %q, want empty", got)
+	}
+
+	if err := store.SetRecommendedStrategy("fake-b"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get().RecommendedStrategyID; got != "fake-b" {
+		t.Fatalf("reloaded recommended strategy = %q, want fake-b", got)
+	}
+
+	if err := reloaded.SetRecommendedStrategy(""); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Get().RecommendedStrategyID; got != "" {
+		t.Fatalf("cleared recommended strategy = %q, want empty", got)
+	}
+}
+
+func TestLegacyFileHasEmptyRecommendedStrategy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine.json")
+	if err := os.WriteFile(path, []byte(`{"strategyId":"alt","autoStart":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().RecommendedStrategyID; got != "" {
+		t.Fatalf("legacy recommended strategy = %q, want empty", got)
+	}
+}
+
+func TestSetRecommendedStrategyRollsBackOnSaveFailure(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(stateDir, "engine.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRecommendedStrategy("fake-a"); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the state directory with a file so saveLocked fails.
+	if err := os.RemoveAll(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateDir, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRecommendedStrategy("fake-b"); err == nil {
+		t.Fatal("SetRecommendedStrategy succeeded with blocked state dir")
+	}
+	if got := store.Get().RecommendedStrategyID; got != "fake-a" {
+		t.Fatalf("recommended strategy after failed save = %q, want rollback to fake-a", got)
 	}
 }
 

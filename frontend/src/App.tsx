@@ -15,7 +15,16 @@ import UninstallDialog from './components/uninstall-dialog'
 import HomeScreen from './screens/home'
 import SettingsScreen from './screens/settings'
 import StrategiesScreen from './screens/strategies'
-import { errorText, humanError, isProbeBusy } from './lib/engine-text'
+import {
+  errorText,
+  humanError,
+  isProbeBusy,
+  serviceError,
+  SERVICE_DISABLE_FALLBACK,
+  SERVICE_ENABLE_FALLBACK,
+  SERVICE_INSTALL_FALLBACK,
+} from './lib/engine-text'
+import { serviceState } from './lib/service-status'
 import { demoEngine, demoLink } from './lib/demo'
 import { mergeProbeSnapshot } from './lib/probe-snapshot'
 
@@ -26,6 +35,9 @@ const REQUEST_FALLBACK = 'Не удалось связаться со служб
 const GAME_FILTER_FALLBACK = 'Не удалось применить настройки Game Filter. Попробуйте ещё раз.'
 /* How long a quiet hint (the probe-busy refusal) stays on screen. */
 const SOFT_HINT_MS = 3000
+/* How often the live install/service snapshot is re-read while the window is
+   open: the SCM service can be started, stopped or removed outside the app. */
+const UNINSTALL_POLL_MS = 5000
 const PAGE_TITLE: Record<Screen, string> = {
   home: 'SenBoost',
   settings: 'SenBoost — Настройки',
@@ -81,7 +93,7 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
   const [closeToTray, setCloseToTray] = useState(true)
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [trayAvailable, setTrayAvailable] = useState(false)
-  const [version, setVersion] = useState('1.1.0')
+  const [version, setVersion] = useState('1.1.1')
   /* Updater snapshot: pushed by update:state events, seeded once on mount. */
   const [update, setUpdate] = useState<UpdateState | null>(null)
   /* Bumped on every update:state event. Async RPC snapshots (mount seed,
@@ -150,6 +162,44 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
     setRemoving(false)
   }, [])
 
+  /* Fresh install/service snapshot, best effort: a failed re-read keeps the
+     last known state, so one lost answer never flips the header trash, the
+     Home badge or the service row on its own. Every request takes a ticket and
+     only the newest ticket may apply: a slow poll that lands after a fresh
+     answer (or after a service action's own refresh) is dropped instead of
+     reviving an old state. */
+  const uninstallEpochRef = useRef(0)
+  const reloadUninstallInfo = useCallback(async () => {
+    const epoch = ++uninstallEpochRef.current
+    try {
+      const value = await SetupService.UninstallInfo()
+      if (uninstallEpochRef.current !== epoch) return
+      setUninstallInfo(value as unknown as UninstallInfo)
+      setUninstallInfoFailed(false)
+    } catch {
+      /* Keep the last known snapshot. */
+    }
+  }, [])
+
+  /* Live service state: both the Home badge and the Settings row read the same
+     snapshot, which is re-read every 5 seconds while the window is open so an
+     outside start, stop or removal shows up without reopening anything. One
+     request at a time, no tick while the window is hidden to tray or while
+     the full removal screen owns the window; a failed poll keeps the previous
+     snapshot silently. */
+  useEffect(() => {
+    if (removing) return
+    let inFlight = false
+    const timer = window.setInterval(() => {
+      if (inFlight || document.hidden) return
+      inFlight = true
+      void reloadUninstallInfo().finally(() => {
+        inFlight = false
+      })
+    }, UNINSTALL_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [reloadUninstallInfo, removing])
+
   useEffect(() => {
     document.title = removing ? REMOVING_TITLE : PAGE_TITLE[screen]
   }, [screen, removing])
@@ -201,6 +251,17 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
     target?.focus({ preventScroll: true })
   }, [removing])
 
+  /* Fresh SenAWG answer, best effort. Called by the 5-second poll and right
+     after the engine reports off/error: when the SenAWG VPN comes up while the
+     bypass runs, the helper's VPN monitor stops the engine itself and sends
+     engine:state, so re-reading SenAWG at that moment flips Home to the
+     conflict («Сначала выключите SenAWG!») at once instead of on the next tick. */
+  const checkSenawg = useCallback(() => {
+    EngineService.SenAWGRunning()
+      .then((value) => setSenawgRunning(Boolean(value)))
+      .catch(() => undefined)
+  }, [])
+
   useEffect(() => {
     let alive = true
 
@@ -241,6 +302,9 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
       const next = event.data as unknown as EngineStatus
       setStatus(next)
       if (next?.strategyId) setStrategy(next.strategyId)
+      /* The helper stops the engine when the SenAWG VPN comes up; ask SenAWG
+         right away so the conflict title replaces the stopped state at once. */
+      if (next?.state === 'off' || next?.state === 'error') checkSenawg()
     })
     const offLog = Events.On('engine:log', (event) => {
       const payload = event.data as unknown as LogBatch
@@ -273,6 +337,23 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
       const next = event.data as unknown as ProbeState
       setProbe((previous) => mergeProbeSnapshot(previous, next))
     })
+    /* Lab only: the panel can flip «SenBoost установлен» or the service
+       scenario while the app is open; refresh the same snapshot the Settings
+       screen reads, so the trash and the service row follow in place. */
+    let offLabInstalled: (() => void) | undefined
+    let offLabService: (() => void) | undefined
+    let offLabSenawg: (() => void) | undefined
+    if (new URLSearchParams(window.location.search).get('lab') === '1') {
+      offLabInstalled = Events.On('lab:installed-changed', () => {
+        void reloadUninstallInfo()
+      })
+      offLabService = Events.On('lab:service-changed', () => {
+        void reloadUninstallInfo()
+      })
+      offLabSenawg = Events.On('lab:senawg-changed', () => {
+        checkSenawg()
+      })
+    }
 
     return () => {
       alive = false
@@ -281,25 +362,19 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
       offLink?.()
       offUpdate?.()
       offProbe?.()
+      offLabInstalled?.()
+      offLabService?.()
+      offLabSenawg?.()
     }
   }, [])
 
   useEffect(() => {
-    let alive = true
-    const check = () => {
-      EngineService.SenAWGRunning()
-        .then((value) => {
-          if (alive) setSenawgRunning(Boolean(value))
-        })
-        .catch(() => undefined)
-    }
-    check()
-    const timer = window.setInterval(check, 5000)
+    checkSenawg()
+    const timer = window.setInterval(checkSenawg, 5000)
     return () => {
-      alive = false
       window.clearInterval(timer)
     }
-  }, [])
+  }, [checkSenawg])
 
   useEffect(() => {
     if (screen !== 'settings') return
@@ -320,6 +395,10 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
   const running = status?.state === 'on'
   const transitional = status?.state === 'starting' || status?.state === 'stopping'
   const state = demoEngine ? 'error' : status?.state ?? 'off'
+  /* Windows helper service state, or null on other platforms / before the
+     first snapshot: Home and Settings both derive their service view from
+     this one value. */
+  const service = serviceState(uninstallInfo)
   const engineError =
     state === 'error' ? humanError(status?.error, ENGINE_FALLBACK) || ENGINE_FALLBACK : ''
   const shownError = humanError(error, REQUEST_FALLBACK)
@@ -552,9 +631,100 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
     }
   }, [])
 
+  /* Service row in Settings: «Удалить службу» removes only the SCM service,
+     «Установить службу» registers it again from the installed helper. Both
+     run an elevated helper command (UAC). On success the flag flips locally at
+     once and the fresh UninstallInfo confirms it; a running engine, the open
+     screen and the rest of the app are left alone. The rejection of a failed
+     removal goes to the dialog so it can stay open and retry; a failed install
+     lands in the screen's dismissible notice because the row has no dialog. */
+  const removeService = useCallback(async () => {
+    setError('')
+    await SetupService.RemoveService()
+    setUninstallInfo((prev) =>
+      prev
+        ? { ...prev, serviceInstalled: false, serviceRunning: false, serviceAutoStart: false }
+        : prev,
+    )
+    await reloadUninstallInfo()
+  }, [reloadUninstallInfo])
+
+  const installService = useCallback(async () => {
+    setError('')
+    try {
+      await SetupService.InstallService()
+    } catch (err) {
+      setError(
+        serviceError(
+          errorText(err),
+          SERVICE_INSTALL_FALLBACK,
+          'Права администратора не подтверждены. Служба не установлена.',
+        ),
+      )
+      return
+    }
+    /* A fresh registration is created automatic-start and started, so the
+       badge can flip at once; the reload right after confirms the SCM state. */
+    setUninstallInfo((prev) =>
+      prev
+        ? { ...prev, serviceInstalled: true, serviceRunning: true, serviceAutoStart: true }
+        : prev,
+    )
+    await reloadUninstallInfo()
+  }, [reloadUninstallInfo])
+
+  /* The Settings switch: EnableService sets the SCM start type back to
+     automatic and starts the service; DisableService stops it and disables
+     the start type. Both keep the service registered (and the app, shortcuts
+     and settings untouched). A failure — UAC cancelled, helper refused — goes
+     to the screen's dismissible notice and leaves the snapshot as it was. */
+  const enableService = useCallback(async () => {
+    setError('')
+    try {
+      await SetupService.EnableService()
+    } catch (err) {
+      setError(
+        serviceError(
+          errorText(err),
+          SERVICE_ENABLE_FALLBACK,
+          'Права администратора не подтверждены. Служба не включена.',
+        ),
+      )
+      return
+    }
+    setUninstallInfo((prev) =>
+      prev
+        ? { ...prev, serviceInstalled: true, serviceRunning: true, serviceAutoStart: true }
+        : prev,
+    )
+    await reloadUninstallInfo()
+  }, [reloadUninstallInfo])
+
+  const disableService = useCallback(async () => {
+    setError('')
+    try {
+      await SetupService.DisableService()
+    } catch (err) {
+      setError(
+        serviceError(
+          errorText(err),
+          SERVICE_DISABLE_FALLBACK,
+          'Права администратора не подтверждены. Служба не выключена.',
+        ),
+      )
+      return
+    }
+    setUninstallInfo((prev) =>
+      prev
+        ? { ...prev, serviceRunning: false, serviceAutoStart: false }
+        : prev,
+    )
+    await reloadUninstallInfo()
+  }, [reloadUninstallInfo])
+
   return (
     <>
-      <div className="shell" ref={shellRef} tabIndex={-1}>
+      <div className="shell" ref={shellRef} tabIndex={-1} data-screen={screen}>
         <div className="titlebar-drag" aria-hidden="true" />
 
         <AppHeader
@@ -587,6 +757,7 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
             linkDown={linkDown}
             senawgRunning={senawgRunning}
             recommendedStrategyId={recommendedStrategyId}
+            service={service}
             hint={softHint}
             onToggle={() => void toggleEngine()}
             onOpenStrategies={() => setScreen('strategies')}
@@ -622,10 +793,15 @@ export default function App({ handoffPending = false, enterFromSetup = false }: 
             gameFilter={status?.gameFilter ?? DEFAULT_GAME_FILTER}
             engineRunning={running}
             uninstallHint={uninstallHint}
+            service={service}
             onCloseToTray={() => void toggleCloseToTray()}
             onLaunchAtLogin={() => void toggleLaunchAtLogin()}
             onEngineAutoStart={() => void toggleEngineAutoStart()}
             onEngineGameFilter={applyEngineGameFilter}
+            onRemoveService={removeService}
+            onInstallService={installService}
+            onEnableService={enableService}
+            onDisableService={disableService}
             onCheckUpdate={() => void checkUpdate()}
             onUpdate={() => void applyUpdate()}
           />

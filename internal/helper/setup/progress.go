@@ -2,18 +2,27 @@ package setup
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/maeneko/senboost/internal/contract"
 )
 
 // Reporter writes JSONL setup progress to a file. A nil/disabled reporter is
-// a no-op, which keeps `senboost-helper setup` usable from a shell.
+// a no-op, which keeps `senboost-helper setup` usable from a shell. An
+// optional persistent installer log in the target directory mirrors every
+// progress line for after-the-fact diagnostics.
 type Reporter struct {
 	mu   sync.Mutex
 	file *os.File
 	path string
+
+	log       *InstallerLog
+	logWarned bool
 }
 
 // NewReporter opens (or creates) the progress file. An empty path returns a
@@ -29,22 +38,64 @@ func NewReporter(path string) (*Reporter, error) {
 	return &Reporter{file: f, path: path}, nil
 }
 
+// EnableInstallerLog attaches the persistent installer log in targetDir (the
+// target folder): a session header line is appended and every Report/Step/
+// Finish call is mirrored there. create has the OpenInstallerLog meaning
+// (setup creates the target dir, remove/service commands only log into an
+// existing one).
+//
+// Logging is best-effort by design: when the log cannot be opened the error
+// is returned for the caller to warn about and the reporter keeps working
+// without a log. A missing target dir with create=false is not an error and
+// returns nil.
+func (r *Reporter) EnableInstallerLog(targetDir, command string, create bool) error {
+	return r.EnableInstallerLogAt(targetDir, targetDir, command, create)
+}
+
+// EnableInstallerLogAt attaches the installer logs with a primary folder that
+// can differ from the operation's target: primaryDir/installer.log receives
+// the session lines (first install: the folder holding the setup file; update
+// and service commands: the install target) and target is only recorded in
+// the session header. An empty primaryDir means temp diagnostic log only
+// (uninstall): no target log is opened and no directory is created.
+func (r *Reporter) EnableInstallerLogAt(primaryDir, target, command string, create bool) error {
+	if r == nil {
+		return nil
+	}
+	log, err := OpenInstallerLog(primaryDir, create)
+	if err != nil {
+		return err
+	}
+	if log == nil {
+		return nil
+	}
+	r.mu.Lock()
+	old := r.log
+	r.log = log
+	r.logWarned = false
+	r.mu.Unlock()
+	_ = old.Close()
+
+	log.Info("===== senboost-helper %s %s (%s/%s) target=%s =====",
+		command, contract.HelperVersion, runtime.GOOS, runtime.GOARCH, target)
+	return nil
+}
+
 // Report appends one progress line.
 func (r *Reporter) Report(p contract.SetupProgress) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.file == nil {
-		return
+	file := r.file
+	if file != nil {
+		if data, err := json.Marshal(p); err == nil {
+			_, _ = file.Write(append(data, '\n'))
+			_ = file.Sync()
+		}
 	}
-	data, err := json.Marshal(p)
-	if err != nil {
-		return
-	}
-	_, _ = r.file.Write(append(data, '\n'))
-	_ = r.file.Sync()
+	r.mu.Unlock()
+	r.mirror(formatProgressLine(p))
 }
 
 // Step reports an intermediate step.
@@ -54,27 +105,111 @@ func (r *Reporter) Step(step string, percent int, message string) {
 
 // Finish reports the terminal line.
 func (r *Reporter) Finish(err error) {
+	r.finish(err, "установка завершена")
+}
+
+// FinishWith reports the terminal line with a task-specific success message
+// (e.g. «служба удалена» for service-only operations).
+func (r *Reporter) FinishWith(err error, success string) {
+	r.finish(err, success)
+}
+
+func (r *Reporter) finish(err error, success string) {
 	p := contract.SetupProgress{Step: "done", Percent: 100, Done: true}
 	if err != nil {
 		p.Error = err.Error()
 		p.Message = "установка не завершена"
 	} else {
-		p.Message = "установка завершена"
+		p.Message = success
 	}
 	r.Report(p)
+	if err != nil {
+		r.mirror("result: error: " + err.Error())
+	} else {
+		r.mirror("result: ok")
+	}
 }
 
-// Close closes the underlying file.
+// Logf appends a free-form line to the attached installer log (a no-op
+// without one). Failures are ignored: the log never drives control flow.
+func (r *Reporter) Logf(format string, args ...any) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	log := r.log
+	r.mu.Unlock()
+	log.Info(format, args...)
+}
+
+// mirror appends one timestamped line to the attached installer log, warning
+// on stderr at most once when writes fail.
+func (r *Reporter) mirror(message string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	log := r.log
+	warned := r.logWarned
+	r.mu.Unlock()
+	if log == nil {
+		return
+	}
+	if err := log.writeLine(time.Now().Format(time.RFC3339) + " " + message + "\n"); err != nil && !warned {
+		r.mu.Lock()
+		r.logWarned = true
+		r.mu.Unlock()
+		fmt.Fprintf(os.Stderr, "senboost-helper: installer log write failed: %v\n", err)
+	}
+}
+
+// formatProgressLine renders one progress record as the human-readable line
+// mirrored into installer.log, e.g.
+//
+//	step 5% prepare: проверка каталога установки
+//	done 100%: установка завершена error: boom
+func formatProgressLine(p contract.SetupProgress) string {
+	var b strings.Builder
+	if p.Done {
+		fmt.Fprintf(&b, "done %d%%", p.Percent)
+		if p.Step != "" && p.Step != "done" {
+			b.WriteString(" " + p.Step)
+		}
+	} else {
+		fmt.Fprintf(&b, "step %d%%", p.Percent)
+		if p.Step != "" {
+			b.WriteString(" " + p.Step)
+		}
+	}
+	if p.Message != "" {
+		b.WriteString(": " + p.Message)
+	}
+	if p.Error != "" {
+		b.WriteString(" error: " + p.Error)
+	}
+	return b.String()
+}
+
+// Close closes the progress file and the attached installer log.
 func (r *Reporter) Close() error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.file == nil {
-		return nil
-	}
-	err := r.file.Close()
+	file := r.file
 	r.file = nil
-	return err
+	log := r.log
+	r.log = nil
+	r.mu.Unlock()
+
+	var firstErr error
+	if file != nil {
+		firstErr = file.Close()
+	}
+	if log != nil {
+		if err := log.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
