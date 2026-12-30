@@ -282,7 +282,7 @@ jobs:
           cp release/build/windows/nsis/SenBoost-Setup.exe assets/SenBoost-Setup.exe
           # The in-app updater needs SHA256SUMS.txt next to the installer: it
           # verifies the downloaded setup by the installer's basename entry.
-          cp release/build/windows/nsis/SHA256SUMS.txt assets/SHA256SUMS.txt
+          cp release/build/windows/nsis/SHA256SUMS.txt assets/SHA256SUMS.windows.txt
           # End users only need the installer: senboost.exe and
           # senboost-helper.exe are bundled inside it.
 
@@ -299,7 +299,29 @@ jobs:
             args+=(--prerelease)
           fi
           if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release upload "${tag}" assets/* --clobber
+            created=0
           else
+            created=1
+          fi
+
+          # Merge the Windows checksums into the release's single
+          # SHA256SUMS.txt instead of clobbering lines another workflow
+          # (linux.yml) may already have added. The in-app updater looks up
+          # entries by basename.
+          mkdir -p existing
+          if [[ "${created}" == 0 ]]; then
+            gh release download "${tag}" --pattern SHA256SUMS.txt --dir existing --clobber 2>/dev/null || true
+          fi
+          : > assets/SHA256SUMS.txt
+          if [[ -f existing/SHA256SUMS.txt ]]; then
+            grep -vE '  (bin/senboost\.exe|bin/senboost-helper\.exe|build/windows/nsis/SenBoost-Setup\.exe)$' existing/SHA256SUMS.txt >> assets/SHA256SUMS.txt || true
+          fi
+          cat assets/SHA256SUMS.windows.txt >> assets/SHA256SUMS.txt
+          rm -f assets/SHA256SUMS.windows.txt
+          cat assets/SHA256SUMS.txt
+
+          if [[ "${created}" == 1 ]]; then
             gh release create "${tag}" "${args[@]}" assets/*
+          else
+            gh release upload "${tag}" assets/* --clobber
           fi

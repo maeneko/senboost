@@ -48,7 +48,7 @@ func TestWinws2Assets(t *testing.T) {
 
 func TestBuildWinws2ArgsALT(t *testing.T) {
 	root, binDir := fakeAssets(t)
-	strategy, ok := strategies.Get("alt")
+	strategy, ok := strategies.WindowsGet("alt")
 	if !ok {
 		t.Fatal("alt is missing")
 	}
@@ -105,7 +105,7 @@ func TestBuildWinws2ArgsALT(t *testing.T) {
 
 func TestBuildWinws2ArgsWithoutYoutubeWS(t *testing.T) {
 	root, binDir := fakeAssets(t)
-	strategy, _ := strategies.Get("general")
+	strategy, _ := strategies.WindowsGet("general")
 	opts := winws2Options(root, binDir, contract.DefaultGameFilterSettings())
 	opts.YoutubeWS = false
 
@@ -136,7 +136,7 @@ func TestBuildWinws2ArgsRejectsEmptyStrategy(t *testing.T) {
 
 func TestBuildWinws2ArgsGameFilter(t *testing.T) {
 	root, binDir := fakeAssets(t)
-	strategy, ok := strategies.Get("alt")
+	strategy, ok := strategies.WindowsGet("alt")
 	if !ok {
 		t.Fatal("alt is missing")
 	}

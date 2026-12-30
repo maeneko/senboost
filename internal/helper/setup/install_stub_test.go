@@ -205,29 +205,26 @@ func TestCopyTreePreservesExecutableBit(t *testing.T) {
 	}
 }
 
-func TestLinuxInstallCopiesZapretRustAndRemovesIt(t *testing.T) {
+func TestLinuxInstallCopiesNfqwsAndRemovesIt(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("linux install layout")
 	}
 	target := filepath.Join(t.TempDir(), "SenBoost")
 	assets := filepath.Join(t.TempDir(), "assets")
 	linuxDir := filepath.Join(assets, "zapret2", "linux")
-	for _, dir := range []string{
-		linuxDir,
-		filepath.Join(linuxDir, "cache", "bin2"),
-		filepath.Join(linuxDir, "cache", "zapret-discord-youtube-linux"),
-	} {
+	for _, dir := range []string{linuxDir, filepath.Join(linuxDir, "bin"), filepath.Join(linuxDir, "lists")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(linuxDir, "zapret-rust"), []byte("rust-bin"), 0o755); err != nil {
+	// nfqws arrives without the executable bit on purpose: setup must restore it.
+	if err := os.WriteFile(filepath.Join(linuxDir, "nfqws"), []byte("nfqws-bin"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(linuxDir, "cache", "bin2", "nfqws2"), []byte("nfqws2"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(linuxDir, "bin", "quic_initial_www_google_com.bin"), []byte("fake"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(linuxDir, "cache", "zapret-discord-youtube-linux", "general.bat"), []byte("strategy"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(linuxDir, "lists", "list-general.txt"), []byte("example.com\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,17 +232,20 @@ func TestLinuxInstallCopiesZapretRustAndRemovesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	engineDir := filepath.Join(target, "zapret2")
+	nfqws := filepath.Join(engineDir, "nfqws")
+	info, err := os.Stat(nfqws)
+	if err != nil {
+		t.Fatalf("nfqws not installed: %v", err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("nfqws mode = %v, want executable", info.Mode().Perm())
+	}
 	for _, name := range []string{
-		"zapret-rust",
-		filepath.Join("cache", "bin2", "nfqws2"),
-		filepath.Join("cache", "zapret-discord-youtube-linux", "general.bat"),
+		filepath.Join("bin", "quic_initial_www_google_com.bin"),
+		filepath.Join("lists", "list-general.txt"),
 	} {
-		info, err := os.Stat(filepath.Join(engineDir, name))
-		if err != nil {
+		if _, err := os.Stat(filepath.Join(engineDir, name)); err != nil {
 			t.Fatalf("%s not installed: %v", name, err)
-		}
-		if name != filepath.Join("cache", "zapret-discord-youtube-linux", "general.bat") && info.Mode().Perm()&0o111 == 0 {
-			t.Fatalf("%s mode = %v, want executable", name, info.Mode().Perm())
 		}
 	}
 
@@ -253,7 +253,7 @@ func TestLinuxInstallCopiesZapretRustAndRemovesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(engineDir); !os.IsNotExist(err) {
-		t.Fatalf("zapret-rust assets survived remove: %v", err)
+		t.Fatalf("nfqws assets survived remove: %v", err)
 	}
 }
 

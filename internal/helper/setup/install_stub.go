@@ -167,12 +167,13 @@ func Install(opts Options) (Manifest, error) {
 	}
 
 	// The engine is optional: macOS builds ship without one, Linux carries
-	// zapret-rust, and Windows uses the winws2 payload.
+	// the nfqws payload (bol-van/zapret + nftables), and Windows uses the
+	// winws2 payload.
 	zapretLabel := "zapret2"
 	var zapretSrc string
 	if runtime.GOOS == "linux" {
-		zapretLabel = "zapret-rust"
-		zapretSrc = findZapretRustSource(opts.AssetsDir)
+		zapretLabel = "nfqws"
+		zapretSrc = findLinuxEngineSource(opts.AssetsDir)
 	} else {
 		zapretSrc = findZapret2Source(opts.AssetsDir)
 	}
@@ -189,18 +190,14 @@ func Install(opts Options) (Manifest, error) {
 		}
 		log("copy %s: %s -> %s files=%d bytes=%d", zapretLabel, zapretSrc, zapretDst, files, bytes)
 		if runtime.GOOS == "linux" {
-			for _, rel := range []string{
-				"zapret-rust",
-				filepath.Join("cache", "bin2", "nfqws2"),
-				filepath.Join("cache", "bin", "nfqws"),
-			} {
-				p := filepath.Join(target, "zapret2", rel)
-				if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
-					if chmodErr := os.Chmod(p, info.Mode().Perm()|0o755); chmodErr != nil {
-						return fail(fmt.Errorf("chmod %s: %w", rel, chmodErr))
-					}
-					log("chmod +x: %s ok", p)
+			// nfqws is executed by the helper; make sure it stays executable
+			// even if the assets were unpacked without the bit.
+			nfqwsPath := filepath.Join(target, "zapret2", "nfqws")
+			if info, statErr := os.Stat(nfqwsPath); statErr == nil && !info.IsDir() {
+				if chmodErr := os.Chmod(nfqwsPath, info.Mode().Perm()|0o755); chmodErr != nil {
+					return fail(fmt.Errorf("chmod nfqws: %w", chmodErr))
 				}
+				log("chmod +x: %s ok", nfqwsPath)
 			}
 		} else if runtime.GOOS == "windows" {
 			listsDir := filepath.Join(target, "zapret2", "lists")
@@ -687,9 +684,11 @@ func findZapret2Source(assetsDir string) string {
 	return ""
 }
 
-// findZapretRustSource locates the bundled Linux engine: the zapret-rust
-// binary and its preloaded cache (nfqws2 + strategies).
-func findZapretRustSource(assetsDir string) string {
+// findLinuxEngineSource locates the bundled Linux nfqws payload: the nfqws
+// binary (bol-van/zapret v72.9) plus bin/ (fake payloads) and lists/
+// directories. Returns "" when the payload is absent, which makes setup skip
+// the engine.
+func findLinuxEngineSource(assetsDir string) string {
 	var candidates []string
 	if assetsDir != "" {
 		candidates = append(candidates,
@@ -709,9 +708,12 @@ func findZapretRustSource(assetsDir string) string {
 		)
 	}
 	for _, candidate := range candidates {
-		bin, binErr := os.Stat(filepath.Join(candidate, "zapret-rust"))
-		cache, cacheErr := os.Stat(filepath.Join(candidate, "cache"))
-		if binErr == nil && !bin.IsDir() && cacheErr == nil && cache.IsDir() {
+		bin, binErr := os.Stat(filepath.Join(candidate, "nfqws"))
+		binDir, binDirErr := os.Stat(filepath.Join(candidate, "bin"))
+		listsDir, listsDirErr := os.Stat(filepath.Join(candidate, "lists"))
+		if binErr == nil && !bin.IsDir() &&
+			binDirErr == nil && binDir.IsDir() &&
+			listsDirErr == nil && listsDir.IsDir() {
 			return candidate
 		}
 	}

@@ -320,6 +320,7 @@ func install(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	installerDir := fs.String("installer-dir", "", "folder holding the setup file; a first install writes installer.log there")
+	stateDir := fs.String("state-dir", "", "GUI state directory the installed service should use (Linux)")
 	source := fs.String("source", "", "helper binary to install (default: this executable)")
 	app := fs.String("app", "", "GUI binary to install (default: sibling senboost)")
 	assets := fs.String("assets", "", "optional assets directory")
@@ -329,6 +330,11 @@ func install(args []string) error {
 	serveAfter := fs.Bool("serve", false, "after a successful install keep the installed helper serving")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *stateDir != "" {
+		// The Linux systemd unit runs the helper as the installing user and
+		// must serve the same socket / engine.json the GUI uses.
+		_ = os.Setenv(appdir.EnvStateDir, *stateDir)
 	}
 	resolved := resolvedTarget(*target)
 	// First install (no install.json in the target yet): the session log goes
@@ -379,9 +385,13 @@ func install(args []string) error {
 func remove(args []string) error {
 	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
+	stateDir := fs.String("state-dir", "", "GUI state directory the installed service should use (Linux)")
 	progressPath := fs.String("progress", "", "JSONL progress file")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *stateDir != "" {
+		_ = os.Setenv(appdir.EnvStateDir, *stateDir)
 	}
 	// Uninstall logs only to the temp diagnostic copy: no logDir means no
 	// <target>/installer.log is opened or created (setup.Remove deletes an

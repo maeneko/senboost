@@ -42,8 +42,7 @@ tail -n +"$((marker_line + 1))" "$0" | tar -xzf - -C "$work" || fail "Не уд�
 [ -f "$work/senboost" ] || fail "Установщик SenBoost не найден в архиве."
 [ -f "$work/senboost-helper" ] || fail "Компонент службы SenBoost не найден в архиве."
 chmod 755 "$work/senboost" "$work/senboost-helper" 2>/dev/null || true
-[ ! -f "$work/assets/zapret2/linux/zapret-rust" ] || chmod 755 "$work/assets/zapret2/linux/zapret-rust" 2>/dev/null || true
-[ ! -f "$work/assets/zapret2/linux/cache/bin2/nfqws2" ] || chmod 755 "$work/assets/zapret2/linux/cache/bin2/nfqws2" 2>/dev/null || true
+[ ! -f "$work/assets/zapret2/linux/nfqws" ] || chmod 755 "$work/assets/zapret2/linux/nfqws" 2>/dev/null || true
 
 cd "$work"
 status=0

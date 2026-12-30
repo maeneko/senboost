@@ -19,6 +19,7 @@ import (
 	"github.com/maeneko/senboost/internal/app/elevate"
 	"github.com/maeneko/senboost/internal/app/helperclient"
 	"github.com/maeneko/senboost/internal/app/serviceprobe"
+	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/contract"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -313,6 +314,16 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	}
 	if assets != "" {
 		args = append(args, "--assets", assets)
+	}
+	if runtime.GOOS == "linux" {
+		// The helper installs a systemd unit that runs as this user and serves
+		// the GUI's state directory (socket, engine.json). Make sure the
+		// directory exists and is user-owned before the elevated helper runs.
+		stateDir := appdir.StateDir()
+		if mkErr := os.MkdirAll(stateDir, 0o700); mkErr != nil {
+			logf("state dir: create %s: %v", stateDir, mkErr)
+		}
+		args = append(args, "--state-dir", stateDir)
 	}
 	logf("sources: helper=%s app=%q assets=%q", helperPath, appSource, assets)
 

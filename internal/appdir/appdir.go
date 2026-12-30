@@ -97,9 +97,10 @@ func InstallerDiagLogPath() string {
 	return filepath.Join(os.TempDir(), InstallerDiagLogName)
 }
 
-// Zapret2Dir is the zapret2 asset root used by the winws2 engine: bin/winws2.exe,
-// lua/ and lists/ live here. Setup copies resources/zapret2 into this directory;
-// SENBOOST_ZAPRET2_DIR points at a checkout during development.
+// Zapret2Dir is the engine asset root: bin/winws2.exe, lua/ and lists/ for the
+// Windows winws2 engine, or nfqws, bin/ and lists/ for the Linux nfqws engine.
+// Setup copies resources/zapret2 into this directory; SENBOOST_ZAPRET2_DIR
+// points at a checkout during development.
 func Zapret2Dir() string {
 	if dir := os.Getenv(EnvZapret2Dir); dir != "" {
 		return dir
@@ -115,7 +116,7 @@ func Zapret2Dir() string {
 		} {
 			for _, marker := range []string{
 				filepath.Join("bin", "winws2.exe"),
-				"zapret-rust",
+				"nfqws",
 			} {
 				if info, err := os.Stat(filepath.Join(candidate, marker)); err == nil && !info.IsDir() {
 					return candidate

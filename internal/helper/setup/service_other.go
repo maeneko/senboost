@@ -6,13 +6,24 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/maeneko/senboost/internal/appdir"
 )
 
+// systemdUnitPath is where the Linux helper service is registered.
+const systemdUnitPath = "/etc/systemd/system/senboost-helper.service"
+
 // writeServiceStub writes the platform service definition into the target and
-// optionally activates it when an explicit env flag is set. Activation is
-// deliberately off by default: the skeleton must be testable without root.
+// activates it. On Linux the systemd unit is registered for real and runs the
+// helper as the installing user with only the network capabilities needed for
+// nftables and nfqws. On macOS the launchd daemon stays behind an explicit env
+// flag so the skeleton remains testable without root.
 func writeServiceStub(target, helperPath string, log logFn) (path string, live bool, err error) {
 	if log == nil {
 		log = noLogf
@@ -45,41 +56,30 @@ func writeServiceStub(target, helperPath string, log logFn) (path string, live b
 			return "", false, err
 		}
 		path = filepath.Join(dir, "senboost-helper.service")
-		content := fmt.Sprintf(`[Unit]
-Description=SenBoost privileged helper
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=%s serve --engine=auto
-Restart=on-failure
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
-`, helperPath)
+		stateDir, userName := linuxServiceIdentity()
+		content := systemdUnit(helperPath, stateDir, userName)
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			return "", false, err
 		}
-		if os.Getenv("SENBOOST_ENABLE_SYSTEMD") == "1" {
-			dst := "/etc/systemd/system/senboost-helper.service"
-			if err := copyFileAtomic(path, dst, 0o644); err != nil {
-				log("service stub: systemd copy failed: %v", err)
-				return path, false, err
-			}
-			if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
-				log("service stub: systemctl daemon-reload failed: %v", err)
-				return path, false, err
-			}
-			if err := exec.Command("systemctl", "enable", "--now", "senboost-helper.service").Run(); err != nil {
-				log("service stub: systemctl enable --now failed: %v", err)
-				return path, false, err
-			}
-			log("service stub: systemd unit written and enabled: %s (live=true)", path)
-			return path, true, nil
+		log("service systemd: unit written: %s (user=%s stateDir=%s)", path, orRoot(userName), orDash(stateDir))
+		if serviceDisabled() {
+			log("service systemd: skipped activation (%s=1)", EnvSetupNoService)
+			return path, false, nil
 		}
-		log("service stub: systemd unit written: %s (live=false, SENBOOST_ENABLE_SYSTEMD not set)", path)
-		return path, false, nil
+		if err := copyFileAtomic(path, systemdUnitPath, 0o644); err != nil {
+			log("service systemd: copy to %s failed: %v", systemdUnitPath, err)
+			return path, false, err
+		}
+		if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
+			log("service systemd: systemctl daemon-reload failed: %v %s", err, strings.TrimSpace(string(out)))
+			return path, false, fmt.Errorf("systemctl daemon-reload: %w", err)
+		}
+		if out, err := exec.Command("systemctl", "enable", "--now", "senboost-helper.service").CombinedOutput(); err != nil {
+			log("service systemd: systemctl enable --now failed: %v %s", err, strings.TrimSpace(string(out)))
+			return path, false, fmt.Errorf("systemctl enable --now senboost-helper.service: %w", err)
+		}
+		log("service systemd: enabled and started: %s (live=true)", systemdUnitPath)
+		return path, true, nil
 	}
 }
 
@@ -102,20 +102,118 @@ func unregisterService(_ string, log logFn) error {
 		}
 		return err
 	default:
-		if os.Getenv("SENBOOST_ENABLE_SYSTEMD") != "1" {
-			log("service unregister: skipped (no systemd unit registered by setup, SENBOOST_ENABLE_SYSTEMD not set)")
+		if serviceDisabled() {
+			log("service unregister: skipped (%s=1)", EnvSetupNoService)
 			return nil
 		}
-		_ = exec.Command("systemctl", "disable", "--now", "senboost-helper.service").Run()
-		_ = os.Remove("/etc/systemd/system/senboost-helper.service")
+		if out, err := exec.Command("systemctl", "disable", "--now", "senboost-helper.service").CombinedOutput(); err != nil {
+			log("service unregister: systemctl disable --now: %v %s", err, strings.TrimSpace(string(out)))
+		}
+		if err := os.Remove(systemdUnitPath); err != nil && !os.IsNotExist(err) {
+			log("service unregister: remove %s failed: %v", systemdUnitPath, err)
+		}
 		_ = exec.Command("systemctl", "daemon-reload").Run()
 		log("service unregister: systemd unit disabled and removed")
 		return nil
 	}
 }
 
+// systemdUnit renders the helper's systemd unit. Empty userName means the
+// service runs as root (no User= line); stateDir is passed through
+// SENBOOST_STATE_DIR so the helper serves the same socket and engine.json the
+// GUI uses. AmbientCapabilities give nft and nfqws the network rights they
+// need without running the whole helper as root.
+func systemdUnit(helperPath, stateDir, userName string) string {
+	var b strings.Builder
+	b.WriteString("[Unit]\nDescription=SenBoost privileged helper\nAfter=network.target\n\n[Service]\nType=simple\n")
+	if userName != "" {
+		fmt.Fprintf(&b, "User=%s\n", userName)
+	}
+	if stateDir != "" {
+		fmt.Fprintf(&b, "Environment=%s\n", systemdQuote("SENBOOST_STATE_DIR="+stateDir))
+	}
+	b.WriteString("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW\n")
+	b.WriteString("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n")
+	fmt.Fprintf(&b, "ExecStart=%s serve --engine=auto\n", systemdQuote(helperPath))
+	b.WriteString("Restart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n")
+	return b.String()
+}
+
+// systemdQuote quotes a systemd word when it contains whitespace, quotes or
+// backslashes.
+func systemdQuote(s string) string {
+	if s == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(s, " \t\"'\\") {
+		return s
+	}
+	escaped := strings.ReplaceAll(s, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	return `"` + escaped + `"`
+}
+
+// linuxServiceIdentity resolves the user the service should run as and the
+// state directory it should serve. pkexec exports PKEXEC_UID for the elevated
+// helper; SUDO_UID covers plain `sudo senboost-helper setup`; otherwise the
+// owner of the state directory is used. When the caller did not pass
+// --state-dir (root CLI run), the user's normal ~/.local/share/senboost is
+// used and created/chowned to that user.
+func linuxServiceIdentity() (stateDir, userName string) {
+	stateDir = appdir.StateDir()
+	explicit := os.Getenv(appdir.EnvStateDir) != ""
+	uid := os.Getenv("PKEXEC_UID")
+	if uid == "" {
+		uid = os.Getenv("SUDO_UID")
+	}
+	if uid == "" && os.Geteuid() == 0 {
+		if info, err := os.Stat(stateDir); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				uid = strconv.Itoa(int(st.Uid))
+			}
+		}
+	}
+	if uid == "" || uid == "0" {
+		return stateDir, ""
+	}
+	u, err := user.LookupId(uid)
+	if err != nil {
+		return stateDir, ""
+	}
+	userName = u.Username
+	if !explicit {
+		stateDir = filepath.Join(u.HomeDir, ".local", "share", "senboost")
+	}
+	if os.Geteuid() == 0 && stateDir != "" {
+		if mkErr := os.MkdirAll(stateDir, 0o700); mkErr == nil {
+			if ruid, convErr := strconv.Atoi(u.Uid); convErr == nil {
+				gid := ruid
+				if g, gErr := strconv.Atoi(u.Gid); gErr == nil {
+					gid = g
+				}
+				_ = os.Chown(stateDir, ruid, gid)
+			}
+		}
+	}
+	return stateDir, userName
+}
+
+func orRoot(userName string) string {
+	if userName == "" {
+		return "root"
+	}
+	return userName
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
 // StartInstalledService is a Windows-only feature: elsewhere the GUI spawns
-// the helper directly without an elevation prompt.
+// the helper directly (or connects to the systemd unit registered at install).
 func StartInstalledService() error {
 	return ErrServiceNotInstalled
 }

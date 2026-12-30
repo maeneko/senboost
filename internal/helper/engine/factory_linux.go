@@ -2,7 +2,7 @@
 
 package engine
 
-// newPlatform returns the zapret-rust backed engine on Linux.
+// newPlatform returns the nfqws (bol-van/zapret + nftables) engine on Linux.
 func newPlatform(cfg Config) Engine {
-	return NewZapretRust(cfg)
+	return NewNfqws(cfg)
 }

@@ -1,0 +1,191 @@
+name: linux-build
+
+# Linux CI/CD: builds the SenBoost Linux GUI, helper (CGO-free), stages the
+# pinned zapret Linux assets and assembles the self-extracting installer
+# (build/linux/SenBoost-Setup.run). On v* tags the installer and its checksum
+# manifest are attached to the existing GitHub release without touching the
+# Windows assets.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: 1.26.x
+  NODE_VERSION: 20
+  WAILS3_VERSION: v3.1.0
+
+jobs:
+  linux-build:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # Wails v3.1 defaults to GTK4 + WebKitGTK 6.0 on Linux; the GTK3 /
+      # WebKit2GTK 4.1 dev packages stay installed for the legacy build tag.
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Add Go bin to PATH
+        shell: bash
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install wails3
+        shell: bash
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS3_VERSION }}
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        shell: bash
+        run: npm ci
+
+      - name: Generate bindings
+        shell: bash
+        run: wails3 generate bindings
+
+      - name: Build Linux app
+        shell: bash
+        run: |
+          set -euo pipefail
+          wails3 task linux:build
+          test -x bin/senboost
+          ls -l bin/senboost
+
+      - name: Build Linux helper
+        shell: bash
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: go build -trimpath -buildvcs=false -ldflags="-w -s" -o bin/senboost-helper ./cmd/senboost-helper
+
+      - name: Run Go tests
+        shell: bash
+        run: go test ./...
+
+      - name: Check layer boundaries
+        shell: bash
+        run: bash scripts/check-layers.sh
+
+      - name: Fetch Linux engine assets
+        shell: bash
+        run: node scripts/fetch-zapret-linux.mjs
+
+      - name: Stage Linux installer payload
+        shell: bash
+        run: node scripts/stage-linux.mjs
+
+      - name: Build self-extracting installer
+        shell: bash
+        run: bash scripts/build-linux-run.sh
+
+      - name: Write SHA-256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build/linux
+          sha256sum SenBoost-Setup.run > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: senboost-linux
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            build/linux/SenBoost-Setup.run
+            build/linux/SHA256SUMS.txt
+
+  release:
+    name: Publish Linux GitHub Release assets
+    needs: linux-build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: senboost-linux
+          path: release
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          installer="$(find release -name SenBoost-Setup.run -type f | head -n 1)"
+          if [ -z "$installer" ]; then
+            echo "SenBoost-Setup.run not found in the downloaded artifact" >&2
+            exit 1
+          fi
+          cp "$installer" assets/SenBoost-Setup.run
+
+      # Ensure the release exists (the Windows workflow may have created it
+      # already), then merge the Linux checksum into the release's single
+      # SHA256SUMS.txt instead of clobbering the Windows entries. The in-app
+      # updater looks up its installer by basename in SHA256SUMS.txt.
+      - name: Publish GitHub Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! gh release view "${tag}" >/dev/null 2>&1; then
+            args=(--title "SenBoost ${tag}" --generate-notes)
+            if [[ "${tag}" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            # Another workflow (windows.yml) may create the release at the
+            # same time; tolerate that race as long as the release now exists.
+            gh release create "${tag}" "${args[@]}" || gh release view "${tag}" >/dev/null
+          fi
+
+          mkdir -p existing
+          gh release download "${tag}" --pattern SHA256SUMS.txt --dir existing --clobber 2>/dev/null || true
+          : > assets/SHA256SUMS.txt
+          if [ -f existing/SHA256SUMS.txt ]; then
+            grep -v 'SenBoost-Setup\.run$' existing/SHA256SUMS.txt >> assets/SHA256SUMS.txt || true
+          fi
+          sha="$(sha256sum assets/SenBoost-Setup.run | awk '{print $1}')"
+          printf '%s  SenBoost-Setup.run\n' "$sha" >> assets/SHA256SUMS.txt
+          cat assets/SHA256SUMS.txt
+
+          gh release upload "${tag}" assets/SenBoost-Setup.run assets/SHA256SUMS.txt --clobber

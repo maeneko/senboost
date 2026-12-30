@@ -1670,6 +1670,23 @@ Game Filter — 440px. До 640px «Подробный результат» — 
 Проверять на светлой и тёмной теме GTK: полоса прокрутки приложения задана стилями (5.6) и от темы GTK
 не зависит.
 
+**Движок и пакетирование.** На Windows движок — `winws2.exe` (Flowseal zapret2, 24 стратегии); ассеты
+`resources/zapret2/win` кладёт `scripts/fetch-zapret2.mjs`. На Linux движок — `nfqws` из
+[bol-van/zapret](https://github.com/bol-van/zapret) v72.9 плюс правила nftables (`table inet zapretunix`,
+цепочки `post`/`pre`, queue 220, mark `0x40000000`) по образцу
+[Sergeydigl3/zapret-discord-youtube-linux](https://github.com/Sergeydigl3/zapret-discord-youtube-linux);
+стратегии — каталог Flowseal 1.9.9a (20 стратегий, встроены в бинарник, на Windows остаётся Flowseal
+2.0.0 / 24 стратегии). Ассеты Linux — `resources/zapret2/linux/{nfqws,bin,lists,bat,META.json}`, их
+скачивает `scripts/fetch-zapret-linux.mjs`. Пакет Linux: `scripts/stage-linux.mjs` →
+`scripts/build-linux-run.sh` (заголовок `scripts/linux-setup-header.sh`) собирают
+`build/linux/SenBoost-Setup.run`; CI — `.github/workflows/linux.yml`. На Linux установка регистрирует
+настоящий systemd-юнит `senboost-helper.service` (`/etc/systemd/system/`, `enable --now`,
+`Restart=on-failure`): helper работает от имени установившего пользователя с
+`AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW` (nft/nfqws без root) и `SENBOOST_STATE_DIR` каталога
+состояния GUI (сокет и `engine.json` общие), удаление останавливает и удаляет юнит. Пока юнит активен
+или запускается, GUI не поднимает второй console-helper, а ждёт сокет (как и в Windows). UI службы
+(вкл/выкл, индикатор) по-прежнему только для Windows (`serviceSupported=false`).
+
 **Общее для всех.** `data-theme` выставляется до первого кадра. Фон окна на уровне Wails — `surface`
 сохранённой темы, иначе при старте видна светлая полоса. `prefers-reduced-motion` учитывается везде.
 

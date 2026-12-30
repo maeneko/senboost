@@ -19,23 +19,38 @@ import (
 	"github.com/maeneko/senboost/internal/helper/engine"
 	"github.com/maeneko/senboost/internal/helper/lists"
 	"github.com/maeneko/senboost/internal/helper/server"
+	"github.com/maeneko/senboost/internal/strategies"
 )
 
 func TestStrategiesExposesCatalog(t *testing.T) {
 	service := NewEngineService(Deps{})
 	list := service.Strategies()
-	if len(list) != 24 {
-		t.Fatalf("strategies = %d, want 24", len(list))
+	// The picker shows the platform catalog: the Linux nfqws catalog on
+	// linux, the Windows winws2 catalog everywhere else.
+	wantCatalog := strategies.WindowsAll()
+	if runtime.GOOS == "linux" {
+		wantCatalog = strategies.LinuxAll()
+	}
+	if len(list) != len(wantCatalog) {
+		t.Fatalf("strategies = %d, want %d on %s", len(list), len(wantCatalog), runtime.GOOS)
 	}
 	seen := make(map[string]string, len(list))
 	for _, item := range list {
 		if item.ID == "" || item.Name == "" {
 			t.Fatalf("empty strategy entry: %+v", item)
 		}
+		if item.Profiles < 1 {
+			t.Fatalf("strategy %q profiles = %d, want >= 1", item.ID, item.Profiles)
+		}
 		seen[item.ID] = item.Name
 	}
 	if seen["alt"] != "ALT" || seen["general"] != "Стандартная" {
 		t.Fatalf("unexpected names: alt=%q general=%q", seen["alt"], seen["general"])
+	}
+	for _, want := range wantCatalog {
+		if seen[want.ID] != want.Name {
+			t.Fatalf("catalog strategy %q = %q, want %q", want.ID, seen[want.ID], want.Name)
+		}
 	}
 }
 
