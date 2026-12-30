@@ -182,7 +182,7 @@ jobs:
           gh release download "${tag}" --pattern SHA256SUMS.txt --dir existing --clobber 2>/dev/null || true
           : > assets/SHA256SUMS.txt
           if [ -f existing/SHA256SUMS.txt ]; then
-            grep -v 'SenBoost-Setup\.run$' existing/SHA256SUMS.txt >> assets/SHA256SUMS.txt || true
+            tr -d '\r' < existing/SHA256SUMS.txt | grep -v 'SenBoost-Setup\.run$' >> assets/SHA256SUMS.txt || true
           fi
           sha="$(sha256sum assets/SenBoost-Setup.run | awk '{print $1}')"
           printf '%s  SenBoost-Setup.run\n' "$sha" >> assets/SHA256SUMS.txt

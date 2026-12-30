@@ -313,10 +313,13 @@ jobs:
             gh release download "${tag}" --pattern SHA256SUMS.txt --dir existing --clobber 2>/dev/null || true
           fi
           : > assets/SHA256SUMS.txt
+          # Windows' SHA256SUMS.txt has CRLF endings: strip \r first, otherwise
+          # old entries (which end in "\r") survive the grep and pile up.
           if [[ -f existing/SHA256SUMS.txt ]]; then
-            grep -vE '  (bin/senboost\.exe|bin/senboost-helper\.exe|build/windows/nsis/SenBoost-Setup\.exe)$' existing/SHA256SUMS.txt >> assets/SHA256SUMS.txt || true
+            tr -d '\r' < existing/SHA256SUMS.txt \
+              | grep -vE '  (bin/senboost\.exe|bin/senboost-helper\.exe|build/windows/nsis/SenBoost-Setup\.exe)$' >> assets/SHA256SUMS.txt || true
           fi
-          cat assets/SHA256SUMS.windows.txt >> assets/SHA256SUMS.txt
+          tr -d '\r' < assets/SHA256SUMS.windows.txt >> assets/SHA256SUMS.txt
           rm -f assets/SHA256SUMS.windows.txt
           cat assets/SHA256SUMS.txt
 
