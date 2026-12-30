@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -47,6 +48,10 @@ func detailFor(err error) string {
 		strings.Contains(msg, "no recent network activity"),
 		strings.Contains(msg, "handshake did not complete"):
 		return "таймаут"
+	case strings.Contains(msg, "network is unreachable"):
+		return "сеть недоступна"
+	case strings.Contains(msg, "no route to host"):
+		return "нет маршрута"
 	case strings.Contains(msg, "connection refused"),
 		strings.Contains(msg, "actively refused"):
 		return "соединение отклонено"
@@ -251,8 +256,25 @@ func isSTUNBindingSuccess(msg []byte, txID [12]byte) bool {
 	return true
 }
 
+// stunAttemptTimeout and stunMaxAddresses bound how long one resolved
+// address gets and how many addresses one check tries. Variables so tests can
+// shrink the budget.
+var (
+	stunAttemptTimeout = 1200 * time.Millisecond
+	stunMaxAddresses   = 4
+)
+
+// resolveSTUNHost resolves the STUN target host to IPs (IPv4 first). A
+// variable so tests can exercise the fallback without real DNS.
+var resolveSTUNHost = defaultSTUNHostIPs
+
 // stunChecker sends a STUN Binding Request over UDP and verifies the Binding
 // Success response (0x0101) echoes the magic cookie and transaction ID.
+//
+// A plain UDP dial only uses the first address of a dual-stack name, so on a
+// host with a broken IPv6 path the request vanishes and every strategy fails
+// this check. The target is therefore resolved once and each address is tried
+// in turn, IPv4 before IPv6.
 func stunChecker(id, label, addr string) Checker {
 	return func(ctx context.Context) contract.ProbeCheckResult {
 		res := contract.ProbeCheckResult{ID: id, Class: contract.ProbeClassSTUN, Label: label}
@@ -262,30 +284,161 @@ func stunChecker(id, label, addr string) Checker {
 			res.Detail = "ошибка запроса"
 			return finish(res, start)
 		}
-		var dialer net.Dialer
-		conn, err := dialer.DialContext(ctx, "udp", addr)
-		if err != nil {
-			res.Detail = detailFor(err)
-			return finish(res, start)
+		ok, detail := exchangeSTUN(ctx, addr, txID)
+		res.OK = ok
+		if !ok {
+			res.Detail = detail
 		}
-		defer conn.Close()
-		setConnDeadline(conn, ctx)
-
-		if _, err := conn.Write(buildSTUNRequest(txID)); err != nil {
-			res.Detail = detailFor(err)
-			return finish(res, start)
-		}
-		buf := make([]byte, 512)
-		n, err := conn.Read(buf)
-		if err != nil {
-			res.Detail = detailFor(err)
-			return finish(res, start)
-		}
-		if !isSTUNBindingSuccess(buf[:n], txID) {
-			res.Detail = "некорректный ответ STUN"
-			return finish(res, start)
-		}
-		res.OK = true
 		return finish(res, start)
 	}
+}
+
+// exchangeSTUN sends one STUN Binding Request per resolved address until one
+// answers. A malformed reply is final; network errors and timeouts move on to
+// the next address while the check has time left.
+func exchangeSTUN(ctx context.Context, addr string, txID [12]byte) (bool, string) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, detailFor(err)
+	}
+	ips, err := resolveSTUNHost(ctx, host)
+	if err != nil {
+		return false, detailFor(err)
+	}
+	if len(ips) == 0 {
+		return false, "DNS не отвечает"
+	}
+	if len(ips) > stunMaxAddresses {
+		ips = ips[:stunMaxAddresses]
+	}
+	last := ""
+	for i, ip := range ips {
+		if ctx.Err() != nil {
+			break
+		}
+		budget := stunAttemptTimeout
+		if remaining := len(ips) - i; remaining > 1 {
+			if dl, ok := ctx.Deadline(); ok {
+				if left := time.Until(dl) / time.Duration(remaining); left < budget {
+					budget = left
+				}
+			}
+		}
+		if budget <= 0 {
+			budget = time.Millisecond
+		}
+		ok, detail, final := trySTUNAddress(ctx, net.JoinHostPort(ip.String(), port), txID, budget)
+		if ok {
+			return true, ""
+		}
+		if final {
+			return false, detail
+		}
+		last = detail
+	}
+	if last == "" {
+		last = detailFor(ctx.Err())
+		if last == "" {
+			last = "таймаут"
+		}
+	}
+	return false, last
+}
+
+// stunPacketConn is the part of net.Conn the STUN exchange uses; tests inject
+// a fake to simulate asynchronous ICMP errors.
+type stunPacketConn interface {
+	Write(p []byte) (int, error)
+	Read(p []byte) (int, error)
+}
+
+// stunReadRetryDelay throttles retries after the socket reported an
+// asynchronous ICMP error, so a stuck socket cannot spin.
+const stunReadRetryDelay = 5 * time.Millisecond
+
+// trySTUNAddress sends a Binding Request to one resolved UDP address. final
+// is true when the peer answered with something that is not a valid STUN
+// Binding Success, so other addresses cannot help.
+func trySTUNAddress(ctx context.Context, address string, txID [12]byte, budget time.Duration) (ok bool, detail string, final bool) {
+	attemptCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(attemptCtx, "udp", address)
+	if err != nil {
+		return false, detailFor(err), false
+	}
+	defer conn.Close()
+	setConnDeadline(conn, attemptCtx)
+	return exchangeSTUNOnConn(attemptCtx, conn, txID)
+}
+
+// exchangeSTUNOnConn writes the Binding Request and waits for the Binding
+// Success. A connected UDP socket on Linux reports asynchronous ICMP errors
+// with the read: the engine's postrouting workaround for the dropped original
+// sends a TTL=1 packet, so the router answers it with ICMP time exceeded and
+// the next read returns "no route to host" even though the desynced copy
+// reached the server and its real reply arrives right after. Such errors are
+// not final: keep reading until the attempt budget runs out. A refused port or
+// a timeout stays final for this address.
+func exchangeSTUNOnConn(ctx context.Context, conn stunPacketConn, txID [12]byte) (ok bool, detail string, final bool) {
+	if _, err := conn.Write(buildSTUNRequest(txID)); err != nil {
+		return false, detailFor(err), false
+	}
+	buf := make([]byte, 512)
+	for {
+		n, err := conn.Read(buf)
+		if err == nil {
+			if !isSTUNBindingSuccess(buf[:n], txID) {
+				return false, "некорректный ответ STUN", true
+			}
+			return true, "", false
+		}
+		detail = detailFor(err)
+		if detail != "нет соединения" && detail != "сеть недоступна" && detail != "нет маршрута" {
+			return false, detail, false
+		}
+		timer := time.NewTimer(stunReadRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, detailFor(ctx.Err()), false
+		case <-timer.C:
+		}
+	}
+}
+
+// defaultSTUNHostIPs resolves host for the STUN check: IP literals pass
+// through, names go through the system resolver. IPv4 comes before IPv6 and
+// duplicates are dropped.
+func defaultSTUNHostIPs(ctx context.Context, host string) ([]net.IP, error) {
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+		return []net.IP{net.IP(addr.Unmap().AsSlice())}, nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	return orderSTUNAddrs(addrs), nil
+}
+
+// orderSTUNAddrs maps resolved addresses to IPs with IPv4 first (unmapped,
+// deduplicated) so a broken IPv6 path cannot shadow a working IPv4 one.
+func orderSTUNAddrs(addrs []netip.Addr) []net.IP {
+	v4 := make([]net.IP, 0, len(addrs))
+	v6 := make([]net.IP, 0, len(addrs))
+	seen := make(map[netip.Addr]struct{}, len(addrs))
+	for _, a := range addrs {
+		a = a.Unmap()
+		if _, dup := seen[a]; dup {
+			continue
+		}
+		seen[a] = struct{}{}
+		ip := net.IP(a.AsSlice())
+		if a.Is4() {
+			v4 = append(v4, ip)
+		} else {
+			v6 = append(v6, ip)
+		}
+	}
+	return append(v4, v6...)
 }

@@ -208,6 +208,12 @@ func Install(opts Options) (Manifest, error) {
 		}
 	}
 
+	// Desktop entry and icons for Linux launchers (GTK4 takes the app icon
+	// from the .desktop file). Best-effort on Linux; no-op elsewhere.
+	if runtime.GOOS == "linux" {
+		installDesktopIntegration(target, opts.AssetsDir, log)
+	}
+
 	rep.Step("service", 75, "регистрация службы")
 	servicePath, live, err := writeServiceStub(target, helperPath, log)
 	if err != nil {
@@ -280,6 +286,9 @@ func Remove(opts Options) error {
 		return err
 	}
 	rep.Step("stop-service", 12, "остановка службы")
+	if runtime.GOOS == "linux" {
+		removeDesktopIntegration(log)
+	}
 	rep.Step("stop-processes", 14, "остановка winws, WinDivert и senboost-helper")
 	if err := bypassProcessCleanup(log); err != nil {
 		log("remove failed: %v", err)

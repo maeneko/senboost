@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log"
@@ -28,6 +29,13 @@ import (
 
 // Version is the application version reported to the UI and installer.
 const Version = "1.1.1"
+
+// appIcon is the application icon passed to Wails. Linux GTK3 windows take
+// their taskbar/window icon from it (GTK4 reads the installed .desktop file
+// instead).
+//
+//go:embed build/appicon.png
+var appIcon []byte
 
 // uniqueIDHome is shared by the installed app and the standalone installer, so
 // launching setup while the app is open hands over to the running window.
@@ -70,6 +78,10 @@ type runtime struct {
 	// setupService receives the payload directory of a standalone installer
 	// that handed over to this running window for maintenance.
 	setupService *services.SetupService
+
+	// update is the in-app updater; EnterApp starts its quiet launch check
+	// when a setup window becomes the main app.
+	update *updater.Updater
 
 	trayCapable   bool
 	trayAvailable atomic.Bool
@@ -141,6 +153,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			}
 		},
 	})
+	rt.update = update
 	autostart := services.Autostart{
 		Enable: func() error {
 			return theApp.Autostart.EnableWithOptions(application.AutostartOptions{
@@ -239,6 +252,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			application.NewService(services.NewProbeService(deps)),
 		},
 		Assets: assets,
+		Icon:   appIcon,
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
@@ -378,13 +392,26 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		// One quiet update check per launch in normal app mode; manual checks
 		// and downloads/installs are driven from Settings. The short beat lets
 		// the window and webview come up first.
-		go func() {
-			time.Sleep(500 * time.Millisecond)
-			update.Check(context.Background())
-		}()
+		rt.startUpdateCheck()
 	}
 
 	return theApp.Run()
+}
+
+// startUpdateCheck runs one quiet update check in the background. A normal
+// launch calls it once after the window comes up; a setup window calls it
+// when it becomes the main app (EnterApp), because setup mode skips the
+// launch check and the version card would otherwise stay on «Проверяем
+// обновления…» with no way to start a check.
+func (r *runtime) startUpdateCheck() {
+	u := r.update
+	if u == nil {
+		return
+	}
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		u.Check(context.Background())
+	}()
 }
 
 // enterApp hands the standalone setup window over to the main app without
@@ -427,6 +454,10 @@ func (r *runtime) enterApp() error {
 		r.window.SetMinSize(360, 560)
 		r.window.SetSize(520, 560)
 	}
+	// Setup mode never ran the launch update check; a freshly installed app
+	// would otherwise sit on the version card's initial «Проверяем
+	// обновления…» forever because no check was ever started.
+	r.startUpdateCheck()
 	log.Printf("senboost: setup window switched to the main app")
 	return nil
 }

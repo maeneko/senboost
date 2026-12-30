@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -506,6 +507,8 @@ func TestDetailFor(t *testing.T) {
 		{errors.New("wsarecv: An established connection was aborted by the software in your host machine."), "соединение сброшено"},
 		{errors.New("read: EOF"), "соединение сброшено"},
 		{errors.New("lookup www.youtube.com: no such host"), "DNS не отвечает"},
+		{errors.New("connect: network is unreachable"), "сеть недоступна"},
+		{errors.New("read udp 10.0.0.2:41000->142.250.0.1:19302: recvfrom: no route to host"), "нет маршрута"},
 		{errors.New("something odd"), "нет соединения"},
 	}
 	for _, tc := range cases {
@@ -555,5 +558,176 @@ func TestValidHTTPStatus(t *testing.T) {
 		if validHTTPStatus(line) {
 			t.Errorf("validHTTPStatus(%q) = true", line)
 		}
+	}
+}
+
+func TestSTUNCheckerFallsBackToNextAddress(t *testing.T) {
+	server := startSTUNServer(t, false)
+	_, port, err := net.SplitHostPort(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origTimeout, origResolve := stunAttemptTimeout, resolveSTUNHost
+	stunAttemptTimeout = 100 * time.Millisecond
+	resolveSTUNHost = func(context.Context, string) ([]net.IP, error) {
+		// A documentation IPv6 address that cannot answer, then the real
+		// server: the checker must move on after the first attempt fails.
+		return []net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("127.0.0.1")}, nil
+	}
+	t.Cleanup(func() { stunAttemptTimeout, resolveSTUNHost = origTimeout, origResolve })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res := stunChecker(IDSTUN, LabelSTUN, net.JoinHostPort("stun.example.test", port))(ctx)
+	if !res.OK || res.Detail != "" {
+		t.Fatalf("result = %+v, want OK after trying the next address", res)
+	}
+}
+
+func TestSTUNCheckerInvalidReplyDoesNotFailOver(t *testing.T) {
+	bad := startSTUNServer(t, true)
+	origResolve := resolveSTUNHost
+	resolveSTUNHost = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("127.0.0.2")}, nil
+	}
+	t.Cleanup(func() { resolveSTUNHost = origResolve })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	res := stunChecker(IDSTUN, LabelSTUN, bad)(ctx)
+	if res.OK || res.Detail != "некорректный ответ STUN" {
+		t.Fatalf("result = %+v, want invalid-reply failure", res)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("invalid reply took %v, want immediate stop without failover", elapsed)
+	}
+}
+
+func TestSTUNAddressOrderIPv4First(t *testing.T) {
+	addrs := []netip.Addr{
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("::ffff:192.0.2.10"),
+		netip.MustParseAddr("192.0.2.20"),
+		netip.MustParseAddr("192.0.2.20"),
+		netip.MustParseAddr("2001:db8::1"),
+	}
+	ips := orderSTUNAddrs(addrs)
+	want := []string{"192.0.2.10", "192.0.2.20", "2001:db8::1"}
+	if len(ips) != len(want) {
+		t.Fatalf("orderSTUNAddrs = %v, want %v", ips, want)
+	}
+	for i := range want {
+		if ips[i].String() != want[i] {
+			t.Fatalf("orderSTUNAddrs = %v, want %v", ips, want)
+		}
+	}
+}
+
+func TestSTUNHostIPsLiteral(t *testing.T) {
+	ips, err := defaultSTUNHostIPs(context.Background(), "::ffff:127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ips) != 1 || ips[0].String() != "127.0.0.1" || ips[0].To4() == nil {
+		t.Fatalf("defaultSTUNHostIPs = %v, want unmapped 127.0.0.1", ips)
+	}
+}
+
+type stunStep struct {
+	data []byte
+	err  error
+}
+
+// scriptedSTUNConn replays pre-set Read results so tests can inject an
+// asynchronous ICMP error before the real STUN reply.
+type scriptedSTUNConn struct {
+	steps []stunStep
+	read  int
+}
+
+func (c *scriptedSTUNConn) Write(p []byte) (int, error) { return len(p), nil }
+
+func (c *scriptedSTUNConn) Read(p []byte) (int, error) {
+	if c.read >= len(c.steps) {
+		return 0, errors.New("scripted conn: no more steps")
+	}
+	step := c.steps[c.read]
+	c.read++
+	if step.err != nil {
+		return 0, step.err
+	}
+	return copy(p, step.data), nil
+}
+
+func stunReplyFor(txID [12]byte) []byte {
+	msg := make([]byte, stunHeaderSize)
+	binary.BigEndian.PutUint16(msg[0:2], stunBindingResponse)
+	binary.BigEndian.PutUint32(msg[4:8], stunMagicCookie)
+	copy(msg[8:20], txID[:])
+	return msg
+}
+
+func TestSTUNExchangeRetriesAfterAsyncICMPError(t *testing.T) {
+	var txID [12]byte
+	txID[0] = 9
+	conn := &scriptedSTUNConn{steps: []stunStep{
+		{err: errors.New("read udp 10.0.0.2:41000->142.250.0.1:19302: recvfrom: no route to host")},
+		{err: errors.New("read udp 10.0.0.2:41000->142.250.0.1:19302: recvfrom: no route to host")},
+		{data: stunReplyFor(txID)},
+	}}
+	ok, detail, final := exchangeSTUNOnConn(context.Background(), conn, txID)
+	if !ok || detail != "" || final {
+		t.Fatalf("exchangeSTUNOnConn = (%v, %q, %v), want OK after async ICMP errors", ok, detail, final)
+	}
+	if conn.read != 3 {
+		t.Fatalf("reads = %d, want 3", conn.read)
+	}
+}
+
+func TestSTUNExchangeKeepsRefusedFinal(t *testing.T) {
+	var txID [12]byte
+	conn := &scriptedSTUNConn{steps: []stunStep{
+		{err: errors.New("read udp 10.0.0.2:41000->142.250.0.1:19302: recvfrom: connection refused")},
+		{data: stunReplyFor(txID)},
+	}}
+	ok, detail, final := exchangeSTUNOnConn(context.Background(), conn, txID)
+	if ok || detail != "соединение отклонено" || final {
+		t.Fatalf("exchangeSTUNOnConn = (%v, %q, %v), want refused detail", ok, detail, final)
+	}
+	if conn.read != 1 {
+		t.Fatalf("reads = %d, want 1 (no retry after refusal)", conn.read)
+	}
+}
+
+func TestSTUNExchangeInvalidReplyAfterICMPErrorIsFinal(t *testing.T) {
+	var txID [12]byte
+	txID[0] = 4
+	bad := stunReplyFor(txID)
+	bad[8] ^= 0xff
+	conn := &scriptedSTUNConn{steps: []stunStep{
+		{err: errors.New("read udp: recvfrom: no route to host")},
+		{data: bad},
+	}}
+	ok, detail, final := exchangeSTUNOnConn(context.Background(), conn, txID)
+	if ok || detail != "некорректный ответ STUN" || !final {
+		t.Fatalf("exchangeSTUNOnConn = (%v, %q, %v), want final invalid reply", ok, detail, final)
+	}
+}
+
+func TestSTUNExchangeBoundedOnPersistentICMPError(t *testing.T) {
+	var txID [12]byte
+	conn := &scriptedSTUNConn{}
+	for i := 0; i < 1000; i++ {
+		conn.steps = append(conn.steps, stunStep{err: errors.New("read udp: recvfrom: no route to host")})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	ok, detail, final := exchangeSTUNOnConn(ctx, conn, txID)
+	if ok || detail != "таймаут" || final {
+		t.Fatalf("exchangeSTUNOnConn = (%v, %q, %v), want timeout", ok, detail, final)
+	}
+	if conn.read == 0 || conn.read > 20 {
+		t.Fatalf("reads = %d, want throttled retries before the deadline", conn.read)
 	}
 }

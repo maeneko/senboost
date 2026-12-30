@@ -6,6 +6,7 @@
 //   stage/linux/senboost
 //   stage/linux/senboost-helper
 //   stage/linux/assets/zapret2/linux/{nfqws,bin,lists,bat,META.json}
+//   stage/linux/assets/icons/{256x256,128x128,64x64,48x48,32x32}.png
 //
 // Like the Windows stage, the GUI's setup service looks for `assets` next to
 // its own executable (internal/app/services/setup.go, assetsDir), then passes
@@ -25,6 +26,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const bin = path.join(root, 'bin')
 const stage = path.join(root, 'stage', 'linux')
 const zapret2 = path.join(root, 'resources', 'zapret2', 'linux')
+const icons = path.join(root, 'build', 'linux', 'icons')
 
 const required = [
   [path.join(bin, 'senboost'), 'build the Linux app on Linux first (`wails3 task linux:build`)'],
@@ -33,6 +35,7 @@ const required = [
     'build the Linux helper first (`GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin/senboost-helper ./cmd/senboost-helper`)',
   ],
   [path.join(zapret2, 'nfqws'), 'run `node scripts/fetch-zapret-linux.mjs` first'],
+  [path.join(icons, '256x256.png'), 'the Linux icon set from build/appicon.png lives in build/linux/icons/'],
 ]
 
 const missing = required.filter(([file]) => !fs.existsSync(file))
@@ -57,6 +60,13 @@ fs.cpSync(zapret2, path.join(stage, 'assets', 'zapret2', 'linux'), {
   dereference: true,
 })
 fs.chmodSync(path.join(stage, 'assets', 'zapret2', 'linux', 'nfqws'), 0o755)
+
+// Icons for the .desktop entry written by the Linux setup (GTK4 reads the
+// application icon from the desktop file, not from the window).
+fs.mkdirSync(path.join(stage, 'assets', 'icons'), { recursive: true })
+for (const entry of fs.readdirSync(icons).filter((name) => name.endsWith('.png')).sort()) {
+  fs.copyFileSync(path.join(icons, entry), path.join(stage, 'assets', 'icons', entry))
+}
 
 function walk(dir, depth = 0, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
