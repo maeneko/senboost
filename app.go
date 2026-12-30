@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -290,8 +291,12 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		MinHeight:        minHeight,
 		DisableResize:    !resizable,
 		BackgroundColour: application.NewRGB(250, 246, 240),
-		URL:              url,
-		Hidden:           opts.hidden && trayAvailable,
+		/* Linux: GTK4's client-side header draws a system-coloured strip with
+		   no app icon; the window is frameless and the web UI carries its own
+		   title bar (brand icon, drag region, window buttons). */
+		Frameless: goruntime.GOOS == "linux",
+		URL:       url,
+		Hidden:    opts.hidden && trayAvailable,
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 42,
 			TitleBar:                application.MacTitleBarHiddenInset,

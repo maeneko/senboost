@@ -81,6 +81,57 @@ export const Create = {
   Events: {} as Record<string, (source: unknown) => unknown>,
 }
 
+/*
+ * The part of the Wails Window API the Linux window bar calls. In the lab
+ * there is no real window to move, so every call is recorded instead —
+ * `window.__senboostLabWindow.calls` — and ToggleMaximise flips the mock flag
+ * IsMaximised reports, which lets the bar's glyph change for real (the same
+ * way the native window's state does). `?platform=linux` (panel: «Оформление»
+ * → «Платформа») renders the bar in the preview.
+ */
+export interface LabWindowState {
+  calls: string[]
+  maximised: boolean
+}
+
+const labWindow: LabWindowState = { calls: [], maximised: false }
+
+if (typeof window !== 'undefined') {
+  ;(window as unknown as { __senboostLabWindow?: LabWindowState }).__senboostLabWindow = labWindow
+}
+
+function recordWindowCall(name: string): Promise<void> {
+  labWindow.calls.push(name)
+  return Promise.resolve()
+}
+
+export const Window = {
+  Close(): Promise<void> {
+    return recordWindowCall('Close')
+  },
+  Minimise(): Promise<void> {
+    return recordWindowCall('Minimise')
+  },
+  Maximise(): Promise<void> {
+    labWindow.maximised = true
+    return recordWindowCall('Maximise')
+  },
+  UnMaximise(): Promise<void> {
+    labWindow.maximised = false
+    return recordWindowCall('UnMaximise')
+  },
+  ToggleMaximise(): Promise<void> {
+    labWindow.maximised = !labWindow.maximised
+    return recordWindowCall('ToggleMaximise')
+  },
+  IsMaximised(): Promise<boolean> {
+    return Promise.resolve(labWindow.maximised)
+  },
+  IsMinimised(): Promise<boolean> {
+    return Promise.resolve(false)
+  },
+}
+
 function unavailable(): never {
   throw new Error(
     'senboost lab: Wails Call is not available in the browser mock; use src/lab/mock/services.ts instead.',

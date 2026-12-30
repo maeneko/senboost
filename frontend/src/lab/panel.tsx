@@ -5,6 +5,7 @@ import type {
   LabCommandBody,
   LabEngineCommand,
   LabPage,
+  LabPlatform,
   LabProbeCommand,
   LabServiceCommand,
   LabSetupMode,
@@ -102,6 +103,28 @@ const SETUP_SRC: Record<LabSetupMode, string> = {
   home: '/setup.html?lab=1&mode=home',
 }
 
+/* Host platform the preview pretends to run on: «авто» uses the browser's own
+   user agent (macOS here), «linux» draws the frameless window bar, «windows»
+   keeps the native frame and the Windows client sizes. */
+const PLATFORM_ACTIONS: Array<{ id: LabPlatform; label: string }> = [
+  { id: 'auto', label: 'авто' },
+  { id: 'mac', label: 'mac' },
+  { id: 'windows', label: 'windows' },
+  { id: 'linux', label: 'linux' },
+]
+
+/* `lab.html?platform=linux` seeds the platform of the whole panel. */
+function initialPlatform(): LabPlatform {
+  const value = new URLSearchParams(window.location.search).get('platform')
+  return value === 'mac' || value === 'windows' || value === 'linux' ? value : 'auto'
+}
+
+/* The iframe URL with the forced platform appended (`applyPlatform` reads it
+   only with lab=1); «авто» leaves the URL as it was. */
+function platformSrc(src: string, platform: LabPlatform): string {
+  return platform === 'auto' ? src : `${src}&platform=${platform}`
+}
+
 function now(): string {
   return new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
@@ -113,6 +136,7 @@ export default function LabPanel() {
   const [setupMode, setSetupMode] = useState<LabSetupMode>('setup')
   const [theme, setTheme] = useState<LabTheme>('light')
   const [size, setSize] = useState<LabSize>('520x520')
+  const [platform, setPlatform] = useState<LabPlatform>(initialPlatform)
   const [snapshot, setSnapshot] = useState<LabSnapshot | null>(null)
   const [ready, setReady] = useState(false)
   const [action, setAction] = useState('панель готова')
@@ -122,7 +146,7 @@ export default function LabPanel() {
   const frameSeq = useRef(0)
   const [frame, setFrame] = useState<{ key: number; src: string }>(() => ({
     key: frameSeq.current,
-    src: PAGE_SRC.index,
+    src: platformSrc(PAGE_SRC.index, platform),
   }))
 
   const send = useCallback((body: LabCommandBody) => {
@@ -211,7 +235,7 @@ export default function LabPanel() {
   const probeLong =
     probeStatus === 'done' && (probe?.results ?? []).some((item) => item.strategyId === 'long-text')
   const dimensions = SIZE[size]
-  const source = page === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[page]
+  const source = platformSrc(page === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[page], platform)
 
   const loadFrame = useCallback((src: string) => {
     frameSeq.current += 1
@@ -225,7 +249,7 @@ export default function LabPanel() {
     setPage(next)
     /* Every window is 520×520 now, the standalone setup window included. */
     setSize('520x520')
-    loadFrame(next === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[next])
+    loadFrame(platformSrc(next === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[next], platform))
     setAction(next === 'setup' ? 'открыт setup-экран' : 'возврат в приложение')
   }
 
@@ -236,8 +260,20 @@ export default function LabPanel() {
     /* The standalone installer and the setup page in the app are the same
        520×520 window. */
     setSize('520x520')
-    loadFrame(SETUP_SRC[next])
+    loadFrame(platformSrc(SETUP_SRC[next], platform))
     setAction(next === 'home' ? 'setup из настроек' : 'setup отдельным окном')
+  }
+
+  /* The platform is read once at page load (applyPlatform), so changing it
+     reloads the preview on the same screen. */
+  const choosePlatform = (next: LabPlatform) => {
+    if (next === platform) return
+    setPlatform(next)
+    setReady(false)
+    setSnapshot(null)
+    const base = page === 'setup' ? SETUP_SRC[setupMode] : PAGE_SRC[page]
+    loadFrame(platformSrc(base, next))
+    setAction(`платформа: ${next}`)
   }
 
   return (
@@ -538,6 +574,22 @@ export default function LabPanel() {
               360×560
             </button>
           </div>
+          <div className="seg" role="group" aria-label="Платформа">
+            {PLATFORM_ACTIONS.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                data-active={platform === item.id}
+                onClick={() => choosePlatform(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <p className="lab-hint">
+            linux — окно без системной шапки: заголовок рисует страница, кнопки пишут вызовы Window в
+            window.__senboostLabWindow; размеры окна — клиентские, без внешней рамки
+          </p>
         </section>
 
         <section className="lab-group lab-snapshot" aria-label="Снимок состояния iframe">

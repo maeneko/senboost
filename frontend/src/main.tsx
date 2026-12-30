@@ -4,12 +4,14 @@ import ReactDOM from 'react-dom/client'
 import { Events } from '@wailsio/runtime'
 import App from './App'
 import SetupScreen from './screens/setup'
-import { applyPlatform } from './lib/platform'
+import WindowBar from './components/window-bar'
+import { applyPlatform, currentPlatform } from './lib/platform'
 import './theme/tokens.css'
 import './styles/app.css'
 
-// Before the first frame: the macOS window has a hidden-inset title bar, and the
-// reserved space for the traffic lights is chosen in CSS from this attribute.
+// Before the first frame: the macOS window has a hidden-inset title bar, the
+// Linux window is frameless and draws its own bar here; both strips are chosen
+// in CSS from this attribute.
 applyPlatform()
 
 type View = 'setup' | 'app'
@@ -41,17 +43,35 @@ function hasLab(): boolean {
   return new URLSearchParams(window.location.search).get('lab') === '1'
 }
 
+/* Lab only: the forced platform (`?platform=linux`) travels with the in-place
+   handoff between the app and setup, so the window bar (and the geometry) stay
+   the same when the standalone installer turns into the app. */
+function labPlatformParam(): string {
+  if (!hasLab()) return ''
+  const platform = new URLSearchParams(window.location.search).get('platform')
+  return platform ? `&platform=${encodeURIComponent(platform)}` : ''
+}
+
 /* The address the app lives at. The lab flag survives so the preview frame
    stays wired to its panel after the setup page becomes the app. */
 function appUrl(): string {
-  return hasLab() ? '/?lab=1' : '/'
+  return hasLab() ? `/?lab=1${labPlatformParam()}` : '/'
 }
 
 /* Setup opened from the running app: same window, maintenance mode. The lab
    mock reads `mode=home` to know the page was opened from the app rather than
    as the standalone installer. */
 function setupUrl(): string {
-  return hasLab() ? '/setup.html?mode=home&lab=1' : '/setup.html?mode=home'
+  return hasLab() ? `/setup.html?mode=home&lab=1${labPlatformParam()}` : '/setup.html?mode=home'
+}
+
+/* True in the app's own window: on the app page, or on the setup page opened
+   over the running app (`?mode=home` — the lab and main.tsx mark it that way).
+   The standalone installer window is neither: on Linux it cannot be resized
+   and its window bar carries only the close button. */
+function inAppWindow(): boolean {
+  if (viewFromPath() === 'app') return true
+  return new URLSearchParams(window.location.search).get('mode') === 'home'
 }
 
 function prefersReducedMotion(): boolean {
@@ -81,6 +101,10 @@ function Root() {
   const [handoff, setHandoff] = useState<Handoff | null>(null)
   const viewRef = useRef<View>(view)
   const handoffRef = useRef<Handoff | null>(null)
+  /* The window keeps its identity through a handoff: a standalone installer
+     that turns into the app becomes the resizable app window (full window
+     bar on Linux), while setup over the running app always is one. */
+  const [appWindow, setAppWindow] = useState<boolean>(inAppWindow)
   const timers = useRef<number[]>([])
   /* True once the app has been entered from setup in this page session, so a
      freshly mounted App moves focus to its shell when the cover lifts (a plain
@@ -119,6 +143,7 @@ function Root() {
     viewRef.current = 'app'
     appFromSetup.current = true
     setAppGeneration((count) => count + 1)
+    setAppWindow(true)
     setView('app')
     document.title = 'SenBoost'
     /* Reduced motion: the app simply is there, no overlapped layers, no timers. */
@@ -149,6 +174,7 @@ function Root() {
     window.history.replaceState(null, '', setupUrl())
     window.dispatchEvent(new Event('senboost:location'))
     viewRef.current = 'setup'
+    setAppWindow(true)
     setView('setup')
     document.title = 'SenBoost — установка'
     if (prefersReducedMotion()) {
@@ -182,33 +208,41 @@ function Root() {
   const appHidden = covering || toSetup
 
   return (
-    <div className="app-root" data-handoff={covering ? 'true' : undefined}>
-      {showApp ? (
-        <div
-          className="app-layer app-layer-app"
-          data-handoff={toApp ? 'enter' : toSetup ? 'leave' : undefined}
-          aria-hidden={appHidden ? true : undefined}
-          ref={(node) => inertLayer(node, appHidden)}
-        >
-          <App
-            key={appGeneration}
-            handoffPending={covering}
-            enterFromSetup={appFromSetup.current}
-          />
-        </div>
-      ) : null}
+    <>
+      {/* Linux only: the frameless window's title bar. It lives above both
+          layers, so it stays put while setup hands the window to the app and
+          back; the standalone installer window (fixed 520×520, not resizable)
+          gets the close button alone. */}
+      {currentPlatform() === 'linux' ? <WindowBar mode={appWindow ? 'full' : 'close'} /> : null}
 
-      {showSetup ? (
-        <div
-          className="app-layer app-layer-setup"
-          data-handoff={covering ? 'leave' : toSetup ? 'enter' : undefined}
-          aria-hidden={covering ? true : undefined}
-          ref={(node) => inertLayer(node, covering)}
-        >
-          <SetupScreen onEnterApp={enterApp} onBackToApp={enterApp} />
-        </div>
-      ) : null}
-    </div>
+      <div className="app-root" data-handoff={covering ? 'true' : undefined}>
+        {showApp ? (
+          <div
+            className="app-layer app-layer-app"
+            data-handoff={toApp ? 'enter' : toSetup ? 'leave' : undefined}
+            aria-hidden={appHidden ? true : undefined}
+            ref={(node) => inertLayer(node, appHidden)}
+          >
+            <App
+              key={appGeneration}
+              handoffPending={covering}
+              enterFromSetup={appFromSetup.current}
+            />
+          </div>
+        ) : null}
+
+        {showSetup ? (
+          <div
+            className="app-layer app-layer-setup"
+            data-handoff={covering ? 'leave' : toSetup ? 'enter' : undefined}
+            aria-hidden={covering ? true : undefined}
+            ref={(node) => inertLayer(node, covering)}
+          >
+            <SetupScreen onEnterApp={enterApp} onBackToApp={enterApp} />
+          </div>
+        ) : null}
+      </div>
+    </>
   )
 }
 

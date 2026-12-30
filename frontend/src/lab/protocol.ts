@@ -10,6 +10,10 @@ export const LAB_CHANNEL = 'senboost-lab'
 
 export type LabTheme = 'light' | 'dark'
 export type LabSize = '520x520' | '360x560'
+/* Host platform forced on the preview iframe: `auto` leaves the browser's own
+   user agent, the rest add `&platform=…` to the frame URL (applyPlatform reads
+   it only with lab=1). `linux` draws the frameless window bar in the page. */
+export type LabPlatform = 'auto' | 'mac' | 'windows' | 'linux'
 export type LabPage = 'index' | 'setup'
 export type LabSetupMode = 'setup' | 'home'
 export type LabEngineCommand = 'off' | 'on' | 'stop' | 'error'
