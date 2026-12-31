@@ -2,17 +2,73 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import React, { Component } from 'react'
 import ReactDOM from 'react-dom/client'
 import { Events } from '@wailsio/runtime'
+import { AppService } from '../bindings/github.com/maeneko/senboost/internal/app/services'
 import App from './App'
 import SetupScreen from './screens/setup'
-import WindowBar from './components/window-bar'
-import { applyPlatform, currentPlatform } from './lib/platform'
+import { applyPlatform } from './lib/platform'
 import './theme/tokens.css'
 import './styles/app.css'
 
-// Before the first frame: the macOS window has a hidden-inset title bar, the
-// Linux window is frameless and draws its own bar here; both strips are chosen
-// in CSS from this attribute.
+// Before the first frame: the macOS window has a hidden-inset title bar whose
+// strip is reserved from this attribute; Windows and Linux keep their native
+// frame and need nothing.
 applyPlatform()
+
+/* Browser-side errors are forwarded to the Go log (logs/app.log, component
+   [ui]) through AppService.ReportClientError, so a crash that leaves no other
+   trace is still diagnosable. Reporting never throws and never spams: an
+   identical message is reported at most once per few seconds, and a missing
+   Wails runtime (plain browser preview) is ignored. */
+const CLIENT_ERROR_DEDUPE_MS = 5000
+const recentClientErrors = new Map<string, number>()
+
+function reportClientError(source: string, message: string, details: string): void {
+  try {
+    const text = (message || '').trim() || 'unknown UI error'
+    const key = `${source}\u0000${text}`
+    const now = Date.now()
+    const last = recentClientErrors.get(key)
+    if (last !== undefined && now - last < CLIENT_ERROR_DEDUPE_MS) return
+    if (recentClientErrors.size > 100) recentClientErrors.clear()
+    recentClientErrors.set(key, now)
+    const result = AppService.ReportClientError(source, text, (details || '').trim())
+    void Promise.resolve(result).catch(() => undefined)
+  } catch {
+    /* error reporting must never break the UI */
+  }
+}
+
+function errorMessage(value: unknown): string {
+  if (value instanceof Error) return value.message || String(value)
+  if (typeof value === 'string') return value
+  if (value === undefined || value === null) return 'unknown error'
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function errorStack(value: unknown): string {
+  if (value instanceof Error && value.stack) return value.stack
+  return ''
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (event) => {
+    const message = event.message || errorMessage(event.error)
+    const where = event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : ''
+    const stack = errorStack(event.error)
+    console.error('[senboost] ui error:', message)
+    reportClientError('window.error', message, [where, stack].filter(Boolean).join('\n'))
+  })
+  window.addEventListener('unhandledrejection', (event) => {
+    const message = errorMessage(event.reason)
+    const stack = errorStack(event.reason)
+    console.error('[senboost] ui unhandled rejection:', event.reason)
+    reportClientError('unhandledrejection', message, stack)
+  })
+}
 
 type View = 'setup' | 'app'
 
@@ -65,15 +121,6 @@ function setupUrl(): string {
   return hasLab() ? `/setup.html?mode=home&lab=1${labPlatformParam()}` : '/setup.html?mode=home'
 }
 
-/* True in the app's own window: on the app page, or on the setup page opened
-   over the running app (`?mode=home` — the lab and main.tsx mark it that way).
-   The standalone installer window is neither: on Linux it cannot be resized
-   and its window bar carries only the close button. */
-function inAppWindow(): boolean {
-  if (viewFromPath() === 'app') return true
-  return new URLSearchParams(window.location.search).get('mode') === 'home'
-}
-
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
@@ -101,10 +148,6 @@ function Root() {
   const [handoff, setHandoff] = useState<Handoff | null>(null)
   const viewRef = useRef<View>(view)
   const handoffRef = useRef<Handoff | null>(null)
-  /* The window keeps its identity through a handoff: a standalone installer
-     that turns into the app becomes the resizable app window (full window
-     bar on Linux), while setup over the running app always is one. */
-  const [appWindow, setAppWindow] = useState<boolean>(inAppWindow)
   const timers = useRef<number[]>([])
   /* True once the app has been entered from setup in this page session, so a
      freshly mounted App moves focus to its shell when the cover lifts (a plain
@@ -143,7 +186,6 @@ function Root() {
     viewRef.current = 'app'
     appFromSetup.current = true
     setAppGeneration((count) => count + 1)
-    setAppWindow(true)
     setView('app')
     document.title = 'SenBoost'
     /* Reduced motion: the app simply is there, no overlapped layers, no timers. */
@@ -174,7 +216,6 @@ function Root() {
     window.history.replaceState(null, '', setupUrl())
     window.dispatchEvent(new Event('senboost:location'))
     viewRef.current = 'setup'
-    setAppWindow(true)
     setView('setup')
     document.title = 'SenBoost — установка'
     if (prefersReducedMotion()) {
@@ -209,12 +250,6 @@ function Root() {
 
   return (
     <>
-      {/* Linux only: the frameless window's title bar. It lives above both
-          layers, so it stays put while setup hands the window to the app and
-          back; the standalone installer window (fixed 520×520, not resizable)
-          gets the close button alone. */}
-      {currentPlatform() === 'linux' ? <WindowBar mode={appWindow ? 'full' : 'close'} /> : null}
-
       <div className="app-root" data-handoff={covering ? 'true' : undefined}>
         {showApp ? (
           <div
@@ -256,8 +291,13 @@ class CrashScreen extends Component<{ children: React.ReactNode }, { error: Erro
     return { error }
   }
 
-  componentDidCatch(error: Error): void {
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[senboost] ui crashed:', error)
+    reportClientError(
+      'react.boundary',
+      errorMessage(error),
+      [errorStack(error), info?.componentStack || ''].filter(Boolean).join('\n'),
+    )
   }
 
   render() {

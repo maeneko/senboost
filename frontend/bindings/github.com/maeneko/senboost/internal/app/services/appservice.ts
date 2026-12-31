@@ -32,6 +32,18 @@ export function Quit(): $CancellablePromise<void> {
 }
 
 /**
+ * ReportClientError records a browser-side error in the application log under
+ * the [ui] component: uncaught window errors, unhandled promise rejections and
+ * React render errors reported by the CrashScreen boundary. source names the
+ * origin, message is the error text and details carries the location/stack.
+ * Empty fields are tolerated and the method never panics. Sources containing
+ * "warn" are recorded at WARN, everything else at ERROR.
+ */
+export function ReportClientError(source: string, message: string, details: string): $CancellablePromise<void> {
+    return $Call.ByID(468200192, source, message, details);
+}
+
+/**
  * SetCloseToTray persists the close-to-tray preference.
  */
 export function SetCloseToTray(enabled: boolean): $CancellablePromise<void> {

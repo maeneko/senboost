@@ -1,5 +1,7 @@
 package services
 
+import "strings"
+
 // AppService exposes app-level metadata and preferences.
 type AppService struct {
 	deps Deps
@@ -29,10 +31,47 @@ func (s *AppService) GetLaunchAtLogin() (bool, error) {
 // SetLaunchAtLogin registers or removes the GUI login item. The login item
 // always starts hidden in the tray.
 func (s *AppService) SetLaunchAtLogin(enabled bool) error {
+	log := s.deps.log("app")
+	var err error
 	if enabled {
-		return s.deps.Autostart.Enable()
+		err = s.deps.Autostart.Enable()
+	} else {
+		err = s.deps.Autostart.Disable()
 	}
-	return s.deps.Autostart.Disable()
+	if err != nil {
+		log.Error("launch at login change failed", "enabled", enabled, "error", err)
+		return err
+	}
+	log.Info("launch at login changed", "enabled", enabled)
+	return nil
+}
+
+// ReportClientError records a browser-side error in the application log under
+// the [ui] component: uncaught window errors, unhandled promise rejections and
+// React render errors reported by the CrashScreen boundary. source names the
+// origin, message is the error text and details carries the location/stack.
+// Empty fields are tolerated and the method never panics. Sources containing
+// "warn" are recorded at WARN, everything else at ERROR.
+func (s *AppService) ReportClientError(source string, message string, details string) {
+	source = strings.TrimSpace(source)
+	message = strings.TrimSpace(message)
+	details = strings.TrimSpace(details)
+	if source == "" {
+		source = "ui"
+	}
+	if message == "" {
+		message = "unknown UI error"
+	}
+	attrs := []any{"source", source}
+	if details != "" {
+		attrs = append(attrs, "details", details)
+	}
+	log := s.deps.log("ui")
+	if strings.Contains(strings.ToLower(source), "warn") {
+		log.Warn(message, attrs...)
+		return
+	}
+	log.Error(message, attrs...)
 }
 
 // TrayAvailable reports whether the tray exists on this desktop.

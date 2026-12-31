@@ -3,10 +3,13 @@
 package services
 
 import (
+	"log/slog"
+
 	"github.com/maeneko/senboost/internal/app/events"
 	"github.com/maeneko/senboost/internal/app/helperclient"
 	"github.com/maeneko/senboost/internal/app/settings"
 	"github.com/maeneko/senboost/internal/app/updater"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 // Autostart is the GUI login-item controller, implemented in app.go on top of
@@ -45,4 +48,16 @@ type Deps struct {
 	// Update is the in-app updater shared by the startup check and the
 	// settings screen.
 	Update *updater.Updater
+	// Logger is the application logger (logs/app.log). Services derive their
+	// component tag from it; nil discards diagnostics (used by unit tests).
+	Logger *slog.Logger
+}
+
+// log returns a logger tagged with the given component, or a discarding
+// logger when no application logger was wired.
+func (d Deps) log(component string) *slog.Logger {
+	if d.Logger == nil {
+		return logging.Discard()
+	}
+	return d.Logger.With("component", component)
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -16,12 +15,10 @@ import (
 	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/helper/engine"
 	"github.com/maeneko/senboost/internal/helper/setup"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 const (
-	// serviceLogName is the append-only log the service writes: an SCM
-	// process has no console, so stderr goes nowhere.
-	serviceLogName = "helper-service.log"
 	// engineStopTimeout bounds the best-effort engine stop on shutdown.
 	engineStopTimeout = 5 * time.Second
 	// serverStopTimeout bounds the wait for the listener to wind down.
@@ -29,8 +26,10 @@ const (
 )
 
 // runService runs the helper as the SenBoostHelper Windows service. The SCM
-// starts it as `senboost-helper service --engine=auto`.
-func runService(args []string) error {
+// starts it as `senboost-helper service --engine=auto`. Logging was opened in
+// run() before svc.Run, so the whole service session lands in
+// <log dir>/helper.log (the SCM gives a service no console).
+func runService(args []string, root *logging.Logger) error {
 	opts, err := parseServeFlags("service", args)
 	if err != nil {
 		return err
@@ -42,27 +41,39 @@ func runService(args []string) error {
 	if !isService {
 		return errors.New("служба запускается только диспетчером служб Windows (SenBoostHelper)")
 	}
-	return svc.Run(setup.ServiceName, &serviceHandler{opts: opts})
+	return svc.Run(setup.ServiceName, &serviceHandler{opts: opts, logger: root.Logger})
 }
 
 type serviceHandler struct {
-	opts serveOptions
+	opts   serveOptions
+	logger *slog.Logger
 }
 
 // Execute implements svc.Handler.
-func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (svcSpecificEC bool, exitCode uint32) {
 	const accepts = svc.AcceptStop | svc.AcceptShutdown
+
+	logger := h.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	// A panic anywhere in the service handler must still log the stack and
+	// leave the SCM with a definite stopped state and exit code 1.
+	defer func() {
+		if r := recover(); r != nil {
+			logging.LogPanic("service", logger, r)
+			select {
+			case changes <- svc.Status{State: svc.Stopped}:
+			default:
+			}
+			svcSpecificEC, exitCode = false, 1
+		}
+	}()
 
 	changes <- svc.Status{State: svc.StartPending}
 
-	logger, closeLog, err := openServiceLogger()
-	if err != nil {
-		logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		logger.Error("helper service: open log", "error", err)
-	} else {
-		defer closeLog()
-	}
-	logger.Info("helper service starting", "pid", os.Getpid())
+	logger.Info("helper service starting", "pid", os.Getpid(), "stateDir", appdir.StateDir(), "logFile", appdir.LogDir())
 
 	rt, err := newHelperRuntime(h.opts, logger)
 	if err != nil {
@@ -83,7 +94,15 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	logger.Info("helper listening", "addr", rt.addr, "engine", rt.engine.Status().Backend, "assets", appdir.Zapret2Dir(), "pid", os.Getpid())
 
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- rt.server.Serve(ctx) }()
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logging.LogPanic("server", logger, r)
+				serveDone <- fmt.Errorf("server panic: %v", r)
+			}
+		}()
+		serveDone <- rt.server.Serve(ctx)
+	}()
 
 	changes <- svc.Status{State: svc.Running, Accepts: accepts}
 
@@ -133,18 +152,4 @@ func stopEngine(eng engine.Engine, logger *slog.Logger) {
 	if err := eng.Stop(stopCtx); err != nil {
 		logger.Warn("stop engine on service shutdown", "error", err)
 	}
-}
-
-// openServiceLogger opens the append-only service log under the state dir.
-func openServiceLogger() (*slog.Logger, func(), error) {
-	if err := appdir.EnsureStateDir(); err != nil {
-		return nil, nil, err
-	}
-	path := filepath.Join(appdir.StateDir(), serviceLogName)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, nil, err
-	}
-	logger := slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	return logger, func() { _ = file.Close() }, nil
 }

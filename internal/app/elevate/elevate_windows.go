@@ -3,7 +3,10 @@
 package elevate
 
 import (
+	"errors"
+	"fmt"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
@@ -24,7 +27,28 @@ func run(helperPath string, args []string) error {
 	}
 	// The helper is a console binary: hide its window even though UAC still
 	// prompts for elevation.
-	return windows.ShellExecute(0, verb, file, argPtr, nil, windows.SW_HIDE)
+	if err := windows.ShellExecute(0, verb, file, argPtr, nil, windows.SW_HIDE); err != nil {
+		// ShellExecute only reports launch failures (canceled UAC, missing
+		// helper, blocked by policy); the helper's own errors arrive later
+		// through the progress file and installer.log. Make the launch code
+		// legible: "exit status 1" alone says nothing.
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			switch errno {
+			case 1223: // ERROR_CANCELLED
+				return fmt.Errorf("UAC отменён пользователем (код 1223)")
+			case 2: // ERROR_FILE_NOT_FOUND
+				return fmt.Errorf("файл не найден: %s (код 2)", helperPath)
+			case 3: // ERROR_PATH_NOT_FOUND
+				return fmt.Errorf("путь не найден: %s (код 3)", helperPath)
+			case 5: // ERROR_ACCESS_DENIED
+				return fmt.Errorf("доступ запрещён (код 5)")
+			}
+			return fmt.Errorf("%w (код %d)", err, uint32(errno))
+		}
+		return err
+	}
+	return nil
 }
 
 func quoteWindowsArgs(args []string) string {

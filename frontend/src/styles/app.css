@@ -40,144 +40,16 @@ a:hover {
   --titlebar-inset: 42px;
 }
 
-:root[data-platform='linux'] {
-  /* Linux: frameless window (app.go); components/window-bar.tsx draws the
-     title bar in the page and this is the strip it owns at the top. The shell
-     reserves it the same way it reserves the macOS traffic lights (inset + 8px
-     before the header starts). */
-  --titlebar-inset: 38px;
-}
-
 /* Drag handle for the title bar strip. Wails v3 moves a window by any element
    that asks for it, so the empty strip above the header is the handle. On
-   macOS it is the space of the traffic lights; on Windows the inset is 0 and
-   the strip has no height. On Linux the window bar is the handle instead, so
-   the strip steps aside. */
+   macOS it is the space of the traffic lights; on Windows and Linux the inset
+   is 0 and the strip has no height (the native frame is the handle). */
 .titlebar-drag {
   position: fixed;
   inset: 0 0 auto 0;
   height: var(--titlebar-inset, 0px);
   z-index: 2;
   --wails-draggable: drag;
-}
-
-:root[data-platform='linux'] .titlebar-drag {
-  display: none;
-}
-
-/* ── Linux window bar ──
-   A frameless window has no GTK header, so this fixed strip across the whole
-   window is the title bar: the app icon on the left where the system used to
-   draw its own, the drag region, and the window buttons in the app's palette
-   on the right edge (on a 1920 window the strip still spans the window and the
-   buttons stay in the corner, while the content column stays 600px in the
-   middle). It never scrolls and the shell below reserves its height
-   (--titlebar-inset), so nothing passes under it.
-
-   Drag: the strip asks Wails to move the window (`--wails-draggable: drag`,
-   inherited by the icon), the buttons opt out with `no-drag` so a click on
-   them is only a click. Double-click on the strip toggles maximised in the
-   component, never on a button. It sits above the removal screen (40) so the
-   window can still be closed while removing, and under the modal scrim (50),
-   which dims the whole window including the title bar. */
-.window-bar {
-  position: fixed;
-  inset: 0 0 auto 0;
-  z-index: 45;
-  height: var(--titlebar-inset, 0px);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  background: var(--surface);
-  color: var(--on-surface-muted);
-  user-select: none;
-  -webkit-user-select: none;
-  --wails-draggable: drag;
-}
-
-/* The app icon where the GTK header used to draw its foreign cross: a 20px
-   tile of the same artwork as the 36px brand icon under it, at the window's
-   left edge — a title bar's own corner, on every screen and window width (the
-   window buttons keep the other corner, whatever the width of the centred
-   column between them). */
-.window-bar-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  margin-left: var(--space-4);
-}
-
-.window-bar-icon img {
-  display: block;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  object-fit: cover;
-}
-
-.window-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  padding-right: 6px;
-  --wails-draggable: no-drag;
-}
-
-/* Window buttons: 32×28 rounded rects with 16px glyphs, quiet ink at rest in
-   the same family as the header's icon buttons. Hover and press use the
-   neutral state layer; the close button turns danger like the header trash.
-   The 2px focus ring with 2px offset still fits inside the 38px bar and the
-   6px right padding. */
-.window-button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 28px;
-  flex: none;
-  padding: 0;
-  border: 0;
-  border-radius: var(--shape-small);
-  background: transparent;
-  color: var(--on-surface-muted);
-  cursor: pointer;
-  --wails-draggable: no-drag;
-  transition: background-color var(--motion-fast) var(--ease-standard),
-    color var(--motion-fast) var(--ease-standard);
-}
-
-.window-button svg {
-  display: block;
-  width: 16px;
-  height: 16px;
-}
-
-@media (hover: hover) {
-  .window-button:not(.window-button-close):hover {
-    background: color-mix(in srgb, var(--on-surface) calc(var(--state-hover) * 100%), transparent);
-    color: var(--on-surface);
-  }
-
-  .window-button-close:hover {
-    background: color-mix(in srgb, var(--danger-text) calc(var(--state-hover) * 100%), transparent);
-    color: var(--danger-text);
-  }
-}
-
-.window-button:not(.window-button-close):active {
-  background: color-mix(in srgb, var(--on-surface) calc(var(--state-pressed) * 100%), transparent);
-  color: var(--on-surface);
-}
-
-.window-button-close:active {
-  background: color-mix(in srgb, var(--danger-text) calc(var(--state-pressed) * 100%), transparent);
-  color: var(--danger-text);
-}
-
-.window-button:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
 }
 
 .shell {

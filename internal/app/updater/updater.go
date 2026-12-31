@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/maeneko/senboost/internal/contract"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 const (
@@ -71,6 +72,9 @@ type Config struct {
 	ValidateURL func(*url.URL) error
 	// Launch starts the verified installer. Nil uses the platform launcher.
 	Launch func(path string) error
+	// Logger receives the update check, download progress, checksum result
+	// and launch diagnostics. Nil discards them.
+	Logger *slog.Logger
 }
 
 // releaseInfo is the selected newer release kept between Check and Download.
@@ -93,6 +97,7 @@ type releaseInfo struct {
 // read snapshots.
 type Updater struct {
 	cfg Config
+	log *slog.Logger
 
 	mu           sync.Mutex
 	state        contract.UpdateState
@@ -128,7 +133,7 @@ func New(cfg Config) *Updater {
 	if cfg.Launch == nil {
 		cfg.Launch = launchInstaller
 	}
-	u := &Updater{cfg: cfg}
+	u := &Updater{cfg: cfg, log: logging.OrDiscard(cfg.Logger)}
 	u.state = contract.UpdateState{
 		Status:  contract.UpdateIdle,
 		Current: cfg.CurrentVersion,
@@ -181,9 +186,9 @@ func (u *Updater) CheckAsync(ctx context.Context) contract.UpdateState {
 		return u.State()
 	}
 	snap := u.State()
-	go func() {
+	logging.Go(u.log, "updater.check", func() {
 		u.runCheck(ctx)
-	}()
+	})
 	return snap
 }
 
@@ -235,7 +240,7 @@ func (u *Updater) fetchReleases(ctx context.Context) ([]apiRelease, contract.Cod
 	endpoint := strings.TrimRight(u.cfg.APIBaseURL, "/") + "/repos/" + u.cfg.Repo + "/releases?per_page=" + fmt.Sprint(releasesLimit)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		log.Printf("senboost update: build releases request: %v", err)
+		u.log.Error("update check: build releases request failed", "error", err)
 		return nil, contract.CodeUpdateAPI, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -244,33 +249,36 @@ func (u *Updater) fetchReleases(ctx context.Context) ([]apiRelease, contract.Cod
 
 	resp, err := u.cfg.Client.Do(req)
 	if err != nil {
-		log.Printf("senboost update: releases request failed: %v", err)
+		u.log.Error("update check: releases request failed", "endpoint", endpoint, "error", err)
 		return nil, contract.CodeUpdateNetwork, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("senboost update: releases status %d", resp.StatusCode)
+		u.log.Error("update check: releases request returned unexpected status", "status", resp.StatusCode)
 		return nil, contract.CodeUpdateAPI, fmt.Errorf("releases status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, releasesMaxBytes))
 	if err != nil {
-		log.Printf("senboost update: read releases: %v", err)
+		u.log.Error("update check: read releases body failed", "error", err)
 		return nil, contract.CodeUpdateNetwork, err
 	}
 	var releases []apiRelease
 	if err := json.Unmarshal(body, &releases); err != nil {
-		log.Printf("senboost update: decode releases: %v", err)
+		u.log.Error("update check: decode releases failed", "error", err)
 		return nil, contract.CodeUpdateAPI, err
 	}
+	u.log.Debug("update check: releases fetched", "count", len(releases))
 	return releases, "", nil
 }
 
 func (u *Updater) runCheck(ctx context.Context) contract.UpdateState {
 	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
+	u.log.Info("update check started", "current", u.cfg.CurrentVersion, "platform", u.cfg.Platform)
 
 	releases, code, err := u.fetchReleases(cctx)
 	if err != nil {
+		u.log.Error("update check failed", "code", string(code), "error", err)
 		if code == contract.CodeUpdateAPI {
 			return u.fail(code, msgAPI)
 		}
@@ -279,7 +287,7 @@ func (u *Updater) runCheck(ctx context.Context) contract.UpdateState {
 
 	current, err := ParseSemver(u.cfg.CurrentVersion)
 	if err != nil {
-		log.Printf("senboost update: current version %q: %v", u.cfg.CurrentVersion, err)
+		u.log.Warn("update check: cannot parse current version", "current", u.cfg.CurrentVersion, "error", err)
 		current = Semver{}
 	}
 
@@ -305,6 +313,7 @@ func (u *Updater) runCheck(ctx context.Context) contract.UpdateState {
 
 	now := u.cfg.Now().UTC().Format(time.RFC3339)
 	if best == nil {
+		u.log.Info("update check finished: up to date", "current", u.cfg.CurrentVersion)
 		return u.updateState(func(s *contract.UpdateState) {
 			*s = contract.UpdateState{
 				Status:    contract.UpdateUpToDate,
@@ -334,18 +343,21 @@ func (u *Updater) runCheck(ctx context.Context) contract.UpdateState {
 
 	switch {
 	case installer == "":
+		u.log.Warn("update check: no installer asset for this platform", "current", u.cfg.CurrentVersion, "latest", info.Latest, "platform", u.cfg.Platform)
 		info.Code = contract.CodeUpdateUnsupported
 		info.Message = msgUnsupported
 	case installerAsset == nil:
+		u.log.Warn("update check: release has no installer asset", "latest", info.Latest, "expectedAsset", installer)
 		info.Code = contract.CodeUpdateNoAsset
 		info.Message = msgNoAsset
 	case checksumAssetInfo == nil:
+		u.log.Warn("update check: release has no checksum file", "latest", info.Latest, "expectedAsset", checksumAsset)
 		info.Code = contract.CodeUpdateNoChecksum
 		info.Message = msgNoChecksum
 	default:
 		sum, err := u.fetchChecksum(cctx, checksumAssetInfo.BrowserDownloadURL, installer)
 		if err != nil {
-			log.Printf("senboost update: checksum %s: %v", checksumAssetInfo.BrowserDownloadURL, err)
+			u.log.Error("update check: fetch checksum failed", "url", checksumAssetInfo.BrowserDownloadURL, "error", err)
 			info.Code = contract.CodeUpdateNoChecksum
 			info.Message = msgNoChecksum
 			break
@@ -357,6 +369,11 @@ func (u *Updater) runCheck(ctx context.Context) contract.UpdateState {
 		info.Checksum = sum
 		info.CanInstall = true
 	}
+
+	u.log.Info("update check finished",
+		"current", u.cfg.CurrentVersion, "latest", info.Latest,
+		"asset", info.AssetName, "assetSize", info.AssetSize, "canInstall", info.CanInstall,
+		"code", string(info.Code), "message", info.Message)
 
 	u.mu.Lock()
 	u.release = &info
@@ -480,12 +497,14 @@ func (u *Updater) markDownloadingLocked() (releaseInfo, contract.UpdateState, bo
 }
 
 func (u *Updater) runDownload(ctx context.Context, info releaseInfo) error {
+	u.log.Info("update download started", "asset", info.AssetName, "size", info.AssetSize, "latest", info.Latest)
 	if err := u.validateURLString(info.AssetURL); err != nil {
-		log.Printf("senboost update: reject asset url: %v", err)
+		u.log.Error("update download: reject asset url", "error", err)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
 	if info.Checksum == "" {
+		u.log.Error("update download: missing checksum")
 		u.fail(contract.CodeUpdateNoChecksum, msgNoChecksum)
 		return contract.NewError(contract.CodeUpdateNoChecksum, msgNoChecksum)
 	}
@@ -493,7 +512,7 @@ func (u *Updater) runDownload(ctx context.Context, info releaseInfo) error {
 	dir := filepath.Join(u.cfg.TempDir, tempSubdir)
 	_ = os.RemoveAll(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("senboost update: temp dir: %v", err)
+		u.log.Error("update download: create temp dir failed", "dir", dir, "error", err)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
@@ -506,26 +525,26 @@ func (u *Updater) runDownload(ctx context.Context, info releaseInfo) error {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.AssetURL, nil)
 	if err != nil {
-		log.Printf("senboost update: build download request: %v", err)
+		u.log.Error("update download: build request failed", "error", err)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
 	req.Header.Set("User-Agent", "SenBoost/"+u.cfg.CurrentVersion)
 	resp, err := u.requestClient().Do(req)
 	if err != nil {
-		log.Printf("senboost update: download request: %v", err)
+		u.log.Error("update download: request failed", "error", err)
 		u.fail(contract.CodeUpdateNetwork, msgDownloadNet)
 		return contract.NewError(contract.CodeUpdateNetwork, msgDownloadNet)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("senboost update: download status %d", resp.StatusCode)
+		u.log.Error("update download: unexpected status", "status", resp.StatusCode)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
 	if resp.Request != nil && resp.Request.URL != nil {
 		if err := u.cfg.ValidateURL(resp.Request.URL); err != nil {
-			log.Printf("senboost update: redirect url rejected: %v", err)
+			u.log.Error("update download: redirect url rejected", "error", err)
 			u.fail(contract.CodeUpdateDownload, msgDownload)
 			return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 		}
@@ -533,7 +552,7 @@ func (u *Updater) runDownload(ctx context.Context, info releaseInfo) error {
 
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
-		log.Printf("senboost update: create %s: %v", path, err)
+		u.log.Error("update download: create file failed", "path", path, "error", err)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
@@ -544,18 +563,18 @@ func (u *Updater) runDownload(ctx context.Context, info releaseInfo) error {
 		total = resp.ContentLength
 	}
 	hasher := sha256.New()
-	writer := &progressWriter{u: u, total: total}
+	writer := &progressWriter{u: u, total: total, logNext: 10}
 	if _, err := io.Copy(io.MultiWriter(file, hasher, writer), resp.Body); err != nil {
 		_ = file.Close()
 		_ = os.Remove(path)
-		log.Printf("senboost update: download body: %v", err)
+		u.log.Error("update download: body read failed", "error", err)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
 	closeErr := file.Close()
 	if closeErr != nil {
 		_ = os.Remove(path)
-		log.Printf("senboost update: close %s: %v", path, closeErr)
+		u.log.Error("update download: close file failed", "path", path, "error", closeErr)
 		u.fail(contract.CodeUpdateDownload, msgDownload)
 		return contract.NewError(contract.CodeUpdateDownload, msgDownload)
 	}
@@ -563,10 +582,11 @@ func (u *Updater) runDownload(ctx context.Context, info releaseInfo) error {
 	got := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(got, info.Checksum) {
 		_ = os.Remove(path)
-		log.Printf("senboost update: checksum mismatch: got %s want %s", got, info.Checksum)
+		u.log.Error("update download: checksum mismatch", "got", got, "want", info.Checksum, "asset", info.AssetName)
 		u.fail(contract.CodeUpdateChecksum, msgChecksum)
 		return contract.NewError(contract.CodeUpdateChecksum, msgChecksum)
 	}
+	u.log.Info("update download: checksum verified", "asset", info.AssetName, "sha256", got, "bytes", writer.written, "path", path)
 
 	u.updateState(func(s *contract.UpdateState) {
 		u.downloadPath = path
@@ -590,6 +610,8 @@ type progressWriter struct {
 	written  int64
 	lastPct  int
 	lastTime time.Time
+	// logNext is the next 10% milestone written to the persistent log.
+	logNext int
 }
 
 func (w *progressWriter) Write(p []byte) (int, error) {
@@ -602,6 +624,10 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 		if percent > 99 {
 			percent = 99
 		}
+	}
+	if percent > 0 && percent >= w.logNext {
+		w.u.log.Info("update download progress", "percent", percent, "downloaded", w.written, "total", w.total)
+		w.logNext = (percent/10 + 1) * 10
 	}
 	now := w.u.cfg.Now()
 	if percent == w.lastPct && !w.lastTime.IsZero() {
@@ -659,11 +685,13 @@ func (u *Updater) Install() error {
 	if emit != nil {
 		emit(snap)
 	}
+	u.log.Info("update install: launching installer", "path", path)
 	if err := u.cfg.Launch(path); err != nil {
-		log.Printf("senboost update: launch installer %s: %v", path, err)
+		u.log.Error("update install: launch installer failed", "path", path, "error", err)
 		u.fail(contract.CodeUpdateLaunch, msgLaunch)
 		return contract.NewError(contract.CodeUpdateLaunch, msgLaunch)
 	}
+	u.log.Info("update install: installer launched", "path", path)
 	return nil
 }
 
@@ -700,11 +728,11 @@ func (u *Updater) StartUpdate(ctx context.Context) error {
 		if path == "" {
 			return contract.NewError(contract.CodeUpdateUnavailable, msgNotReady)
 		}
-		go func() {
+		logging.Go(u.log, "updater.install", func() {
 			if err := u.Install(); err != nil {
-				log.Printf("senboost update: install: %v", err)
+				u.log.Error("update install failed", "error", err)
 			}
-		}()
+		})
 		return nil
 	case contract.UpdateAvailable:
 		if !u.state.CanInstall {
@@ -724,14 +752,14 @@ func (u *Updater) StartUpdate(ctx context.Context) error {
 		if emit != nil {
 			emit(snap)
 		}
-		go func() {
+		logging.Go(u.log, "updater.download", func() {
 			if err := u.runDownload(ctx, info); err != nil {
 				return
 			}
 			if err := u.Install(); err != nil {
-				log.Printf("senboost update: install: %v", err)
+				u.log.Error("update install failed", "error", err)
 			}
-		}()
+		})
 		return nil
 	case contract.UpdateDownloading, contract.UpdateChecking, contract.UpdateInstalling:
 		u.mu.Unlock()

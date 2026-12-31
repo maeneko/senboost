@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/maeneko/senboost/internal/app/helperclient"
@@ -20,6 +21,11 @@ type StrategyInfo struct {
 // EngineService is bound to the home screen.
 type EngineService struct {
 	deps Deps
+
+	// SenAWG detection state: transitions are logged once, not on every poll.
+	senawgMu      sync.Mutex
+	senawgKnown   bool
+	senawgRunning bool
 }
 
 // NewEngineService creates the engine service.
@@ -64,7 +70,22 @@ func (s *EngineService) Status() (contract.EngineStatus, error) {
 // refuses to start while it is, and the home card shows the hint. An open
 // SenAWG window with the VPN switched off does not count.
 func (s *EngineService) SenAWGRunning() bool {
-	return senawg.Running()
+	running := senawg.Running()
+	s.senawgMu.Lock()
+	first := !s.senawgKnown
+	changed := first || s.senawgRunning != running
+	s.senawgKnown = true
+	s.senawgRunning = running
+	s.senawgMu.Unlock()
+	if changed {
+		switch {
+		case running:
+			s.deps.log("app").Info("SenAWG VPN detected", "state", "active")
+		case !first:
+			s.deps.log("app").Info("SenAWG VPN no longer active")
+		}
+	}
+	return running
 }
 
 // Start turns the engine on with the given strategy (empty uses the saved one).
@@ -73,6 +94,7 @@ func (s *EngineService) Start(strategyID string) (contract.EngineStatus, error) 
 	defer cancel()
 	status, err := s.deps.Client.Up(ctx, strategyID)
 	if err != nil {
+		s.deps.log("app").Error("engine start failed", "strategy", strategyID, "error", err)
 		return contract.EngineStatus{}, err
 	}
 	s.deps.Bus.SetState(status)
@@ -85,6 +107,7 @@ func (s *EngineService) Stop() (contract.EngineStatus, error) {
 	defer cancel()
 	status, err := s.deps.Client.Down(ctx)
 	if err != nil {
+		s.deps.log("app").Error("engine stop failed", "error", err)
 		return contract.EngineStatus{}, err
 	}
 	s.deps.Bus.SetState(status)
@@ -121,6 +144,7 @@ func (s *EngineService) SetGameFilter(settings contract.GameFilterSettings) (con
 	defer cancel()
 	status, err := s.deps.Client.SetGameFilter(ctx, settings)
 	if err != nil {
+		s.deps.log("app").Warn("game filter update failed", "mode", settings.Mode, "error", err)
 		return contract.EngineStatus{}, err
 	}
 	s.deps.Bus.SetState(status)

@@ -19,6 +19,13 @@ const ServiceName = contract.HelperServiceName
 // touches the machine's SCM (Windows CI runs as administrator).
 const EnvSetupNoService = "SENBOOST_SETUP_NO_SERVICE"
 
+// EnvHelperService marks a helper started by a system service manager (the
+// Linux systemd unit) rather than from the GUI. Such a helper refuses the
+// GUI's shutdown command so closing the app keeps the bypass and the socket
+// alive; only systemd stops it. The Windows SCM service sets the same flag in
+// code (dispatch.RefuseShutdown).
+const EnvHelperService = "SENBOOST_HELPER_SERVICE"
+
 // ErrServiceNotInstalled is returned by StartInstalledService when the helper
 // service is not registered on this machine.
 var ErrServiceNotInstalled = errors.New("senboost helper service is not installed")

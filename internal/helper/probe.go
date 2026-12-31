@@ -3,9 +3,11 @@ package helper
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/maeneko/senboost/internal/contract"
@@ -47,6 +49,10 @@ type ProbeConfig struct {
 	Settle time.Duration
 	// Broadcast receives every state snapshot; nil disables events.
 	Broadcast func(contract.ProbeState)
+	// Logger receives probe lifecycle diagnostics (start, per-strategy result
+	// with score/error, done with best/applied, cancel, SenAWG abort) at info
+	// and per-check details at debug. Nil disables logging.
+	Logger *slog.Logger
 }
 
 const (
@@ -68,6 +74,10 @@ type ProbeRunner struct {
 	strategies []ProbeStrategy
 	settle     time.Duration
 	broadcast  func(contract.ProbeState)
+
+	// log is set once by SetLogger before a run starts; atomic so logging a
+	// result never requires r.mu.
+	log atomic.Pointer[slog.Logger]
 
 	mu     sync.Mutex
 	state  contract.ProbeState
@@ -99,7 +109,36 @@ func NewProbeRunner(cfg ProbeConfig) *ProbeRunner {
 		broadcast:  cfg.Broadcast,
 	}
 	r.state = contract.ProbeState{Status: contract.ProbeIdle, Results: []contract.ProbeStrategyResult{}}
+	if cfg.Logger != nil {
+		r.log.Store(cfg.Logger)
+	}
 	return r
+}
+
+// SetLogger attaches the logger that receives probe lifecycle diagnostics
+// (nil disables logging).
+func (r *ProbeRunner) SetLogger(l *slog.Logger) {
+	r.log.Store(l)
+}
+
+// logf writes one diagnostic record when a logger is attached.
+func (r *ProbeRunner) logf(level slog.Level, msg string, args ...any) {
+	l := r.log.Load()
+	if l == nil {
+		return
+	}
+	l.Log(context.Background(), level, msg, args...)
+}
+
+// probeDuration renders the run duration from the snapshot timestamps.
+func probeDuration(started, finished *time.Time) time.Duration {
+	if started == nil || finished == nil {
+		return 0
+	}
+	if d := finished.Sub(*started); d > 0 {
+		return d.Round(time.Millisecond)
+	}
+	return 0
 }
 
 func catalogProbeStrategies() []ProbeStrategy {
@@ -166,17 +205,20 @@ func (r *ProbeRunner) Start() (contract.ProbeState, error) {
 	if r.state.Status == contract.ProbeRunning {
 		st := cloneProbeState(r.state)
 		r.mu.Unlock()
+		r.logf(slog.LevelInfo, "probe start refused: already running")
 		return st, contract.NewError(contract.CodeBusy, "проверка стратегий уже идёт")
 	}
 	if r.eng == nil || r.cfg == nil || r.suite == nil {
 		st := cloneProbeState(r.state)
 		r.mu.Unlock()
+		r.logf(slog.LevelWarn, "probe start refused: unavailable")
 		return st, contract.NewError(contract.CodeEngineFailed, "проверка стратегий недоступна")
 	}
 	engStatus := r.eng.Status()
 	if engStatus.State == engine.StateStarting || engStatus.State == engine.StateStopping {
 		st := cloneProbeState(r.state)
 		r.mu.Unlock()
+		r.logf(slog.LevelInfo, "probe start refused: engine busy", "engineState", string(engStatus.State))
 		return st, contract.NewError(contract.CodeBusy, "движок занят")
 	}
 	prev := r.cfg.Get().StrategyID
@@ -199,6 +241,9 @@ func (r *ProbeRunner) Start() (contract.ProbeState, error) {
 	r.mu.Unlock()
 
 	r.emit()
+	r.logf(slog.LevelInfo, "probe started",
+		"previous", prev, "wasRunning", wasRunning,
+		"strategies", len(r.strategies), "checksPerStrategy", r.suiteSize())
 	go func() {
 		defer close(done)
 		defer cancel()
@@ -225,10 +270,13 @@ func (r *ProbeRunner) Cancel() (contract.ProbeState, error) {
 	st := cloneProbeState(r.state)
 	if r.state.Status != contract.ProbeRunning {
 		r.mu.Unlock()
+		r.logf(slog.LevelDebug, "probe cancel ignored: not running", "status", string(st.Status))
 		return st, nil
 	}
 	cancel := r.cancel
+	current := r.state.Current
 	r.mu.Unlock()
+	r.logf(slog.LevelInfo, "probe cancel requested", "current", current, "completed", st.Completed, "total", st.Total)
 	if cancel != nil {
 		cancel()
 	}
@@ -254,13 +302,25 @@ func (r *ProbeRunner) run(ctx context.Context, prev string, wasRunning bool) {
 			return
 		}
 		r.setCurrent(strat)
+		started := time.Now()
 		res, fatal := r.runStrategy(ctx, strat)
+		duration := time.Since(started).Round(time.Millisecond)
+		r.logf(slog.LevelInfo, "probe strategy finished",
+			"strategy", strat.ID, "name", strat.Name, "started", res.Started,
+			"score", res.Score, "total", res.Total, "error", res.Error, "duration", duration)
+		for _, check := range res.Checks {
+			r.logf(slog.LevelDebug, "probe check",
+				"strategy", strat.ID, "check", check.ID, "label", check.Label,
+				"ok", check.OK, "skipped", check.Skipped, "latencyMs", check.LatencyMs, "detail", check.Detail)
+		}
 		if ctx.Err() != nil {
 			r.stopEngineFresh()
 			r.finishCancelled(prev, wasRunning, results)
 			return
 		}
 		if fatal != nil {
+			r.logf(slog.LevelError, "probe aborted: SenAWG VPN blocks the engine",
+				"strategy", strat.ID, "error", fatal)
 			r.finishSenAWGError(prev, wasRunning, results, fatal)
 			return
 		}
@@ -515,6 +575,15 @@ func (r *ProbeRunner) finishDone(ctx context.Context, prev string, wasRunning bo
 	r.state = state
 	r.mu.Unlock()
 	r.emit()
+	level := slog.LevelInfo
+	if state.Error != "" || state.BestStrategyID == "" {
+		level = slog.LevelWarn
+	}
+	r.logf(level, "probe finished",
+		"best", state.BestStrategyID, "bestName", state.BestName, "applied", state.Applied,
+		"completed", state.Completed, "total", state.Total,
+		"error", state.Error, "message", state.Message,
+		"duration", probeDuration(state.StartedAt, state.FinishedAt))
 }
 
 func (r *ProbeRunner) finishCancelled(prev string, wasRunning bool, results []contract.ProbeStrategyResult) {
@@ -553,6 +622,9 @@ func (r *ProbeRunner) finishCancelled(prev string, wasRunning bool, results []co
 	r.state = state
 	r.mu.Unlock()
 	r.emit()
+	r.logf(slog.LevelInfo, "probe cancelled",
+		"completed", state.Completed, "total", state.Total, "error", state.Error,
+		"duration", probeDuration(state.StartedAt, state.FinishedAt))
 }
 
 // finishSenAWGError aborts the probe when another DPI bypass (SenAWG) blocks
@@ -592,6 +664,9 @@ func (r *ProbeRunner) finishSenAWGError(prev string, wasRunning bool, results []
 	r.state = state
 	r.mu.Unlock()
 	r.emit()
+	r.logf(slog.LevelError, "probe aborted: SenAWG VPN error",
+		"error", text, "completed", state.Completed, "total", state.Total,
+		"duration", probeDuration(state.StartedAt, state.FinishedAt))
 }
 
 // startedAtCopy returns a fresh copy of the current run's StartedAt pointer so
@@ -628,6 +703,7 @@ func (r *ProbeRunner) failRun(message string) {
 	r.state.Message = message
 	r.mu.Unlock()
 	r.emit()
+	r.logf(slog.LevelError, "probe failed", "error", message)
 }
 
 func (r *ProbeRunner) stopEngineFresh() {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/contract"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 // ErrDisconnected is returned when the helper connection drops mid-request.
@@ -54,7 +56,23 @@ type Client struct {
 	spawnMu   sync.Mutex
 	lastSpawn time.Time
 
+	logger *slog.Logger
+
 	startOnce sync.Once
+}
+
+// SetLogger attaches the persistent logger for link transitions, spawn
+// attempts and panic reporting; nil discards diagnostics. Call it before
+// Start.
+func (c *Client) SetLogger(l *slog.Logger) {
+	c.logger = l
+}
+
+func (c *Client) log() *slog.Logger {
+	if c.logger == nil {
+		return logging.Discard()
+	}
+	return c.logger
 }
 
 // New creates a client for the given socket / pipe address. An empty address
@@ -107,19 +125,25 @@ func (c *Client) OnPush(fn func(contract.Push)) {
 // Start launches the reconnect loop. Safe to call multiple times.
 func (c *Client) Start(ctx context.Context) {
 	c.startOnce.Do(func() {
-		go c.run(ctx)
+		logging.Go(c.log(), "helperclient.reconnect", func() {
+			c.run(ctx)
+		})
 	})
 }
 
 func (c *Client) run(ctx context.Context) {
+	log := c.log()
+	log.Info("helper reconnect loop started", "addr", c.addr, "retry", "2s")
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		if err := c.Ensure(ctx); err != nil {
+			log.Debug("helper connect attempt failed", "addr", c.addr, "error", err, "retry", "2s")
 			c.emitLink(contract.LinkState{Connected: false, Addr: c.addr, Error: err.Error()})
 		}
 		select {
 		case <-ctx.Done():
+			log.Info("helper reconnect loop stopped", "addr", c.addr)
 			c.Close()
 			return
 		case <-ticker.C:
@@ -165,7 +189,9 @@ func (c *Client) connect(ctx context.Context) error {
 	generation := c.gen.Add(1)
 	c.connMu.Unlock()
 
-	go c.readLoop(generation, conn)
+	logging.Go(c.log(), "helperclient.readLoop", func() {
+		c.readLoop(generation, conn)
+	})
 
 	hello, err := c.Call(ctx, contract.Request{Cmd: contract.CmdHello, Protocol: contract.ProtocolVersion, PID: os.Getpid()})
 	if err != nil {
@@ -220,7 +246,9 @@ func (c *Client) ensureWatch(ctx context.Context) error {
 
 	generation := c.watchGen.Add(1)
 	c.watchConn = conn
-	go c.readWatch(generation, conn, decoder)
+	logging.Go(c.log(), "helperclient.readWatch", func() {
+		c.readWatch(generation, conn, decoder)
+	})
 	return nil
 }
 
@@ -228,6 +256,7 @@ func (c *Client) readWatch(generation int64, conn net.Conn, decoder *json.Decode
 	for {
 		var push contract.Push
 		if err := decoder.Decode(&push); err != nil {
+			c.log().Debug("helper watch stream ended", "addr", c.addr, "error", err)
 			c.watchMu.Lock()
 			if c.watchGen.Load() == generation {
 				c.watchConn = nil
@@ -267,7 +296,9 @@ var consoleHelperBlockedByService = serviceOwnsPipe
 // rights; on other platforms it stays a sibling development process. The
 // helper picks winws2 on Windows and the fake engine elsewhere for --engine=auto.
 func (c *Client) maybeSpawn(ctx context.Context) error {
+	log := c.log()
 	if c.noSpawn || c.spawnOff.Load() {
+		log.Debug("helper spawn skipped: auto-spawn disabled", "addr", c.addr)
 		return errors.New("helper auto-spawn disabled")
 	}
 	// Windows service ownership: when SenBoostHelper is installed and running,
@@ -280,31 +311,39 @@ func (c *Client) maybeSpawn(ctx context.Context) error {
 	// reconnect loop simply retries dialing until the service is listening.
 	// lastSpawn is not touched, so the throttle does not apply to this case.
 	if consoleHelperBlockedByService() {
+		log.Info("helper spawn skipped: service owns the helper pipe", "addr", c.addr)
 		return errors.New("helper service is managed by Windows")
 	}
 	c.spawnMu.Lock()
 	defer c.spawnMu.Unlock()
-	if time.Since(c.lastSpawn) < 5*time.Second {
+	if elapsed := time.Since(c.lastSpawn); elapsed < 5*time.Second {
+		log.Debug("helper spawn throttled", "addr", c.addr, "elapsed", elapsed.Round(time.Millisecond), "limit", "5s")
 		return errors.New("helper spawn throttled")
 	}
 	path := FindHelperBinary()
 	if path == "" {
+		log.Error("helper spawn failed: helper binary not found", "addr", c.addr)
 		return errors.New("helper binary not found")
 	}
 	c.lastSpawn = time.Now()
+	log.Info("spawning helper", "path", path, "addr", c.addr)
 	if err := startHelper(ctx, path, []string{"serve", "--engine=auto", "--socket", c.addr}); err != nil {
+		log.Error("helper spawn failed", "path", path, "addr", c.addr, "error", err)
 		return fmt.Errorf("spawn helper: %w", err)
 	}
 
-	deadline := time.Now().Add(helperSpawnWait)
+	started := time.Now()
+	deadline := started.Add(helperSpawnWait)
 	for time.Now().Before(deadline) {
 		conn, err := dialSocket(c.addr, 200*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
+			log.Info("spawned helper is accepting connections", "addr", c.addr, "waited", time.Since(started).Round(time.Millisecond))
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	log.Warn("spawned helper did not answer before timeout", "addr", c.addr, "timeout", helperSpawnWait)
 	return nil
 }
 
@@ -340,6 +379,7 @@ func (c *Client) readLoop(generation int64, conn net.Conn) {
 	for {
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {
+			c.log().Debug("helper request stream ended", "addr", c.addr, "error", err)
 			c.markDisconnected(generation, err)
 			return
 		}
@@ -495,6 +535,15 @@ func (c *Client) emitLink(state contract.LinkState) {
 	prev := c.Link()
 	if prev.Connected == state.Connected && prev.Error == state.Error && prev.HelperVersion == state.HelperVersion {
 		return
+	}
+	log := c.log()
+	switch {
+	case state.Connected:
+		log.Info("helper link connected", "addr", state.Addr, "helperVersion", state.HelperVersion, "helperPid", state.HelperPID)
+	case prev.Connected:
+		log.Error("helper link lost", "addr", state.Addr, "error", state.Error)
+	default:
+		log.Warn("helper link unavailable", "addr", state.Addr, "error", state.Error)
 	}
 	c.linkMu.Lock()
 	c.link = state

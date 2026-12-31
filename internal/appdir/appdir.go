@@ -24,6 +24,10 @@ const EnvZapret2Dir = "SENBOOST_ZAPRET2_DIR"
 // test escape hatch that keeps tests from writing the real temp diagnostic log.
 const EnvInstallerDiagLog = "SENBOOST_INSTALLER_DIAG_LOG"
 
+// EnvLogDir overrides LogDir. It is the development and test escape hatch that
+// keeps tests and CI from writing the real application log files.
+const EnvLogDir = "SENBOOST_LOG_DIR"
+
 // InstallerDiagLogName is the file name of the temp diagnostic copy of the
 // installer log, mirrored by the Windows SFX bootstrap, the GUI and the
 // elevated helper. The NSIS SFX appends to "$TEMP\SenBoost-installer.log",
@@ -83,6 +87,66 @@ func EngineConfigPath() string {
 // the installing user's GUI to its named pipe.
 func PipeUserSIDPath() string {
 	return filepath.Join(StateDir(), "pipe-user.sid")
+}
+
+// LogDir returns the directory holding the persistent application logs
+// (app.log for the GUI, helper.log for the helper):
+//
+//	macOS:   ~/Library/Application Support/SenBoost/logs
+//	Linux:   /var/lib/senboost/logs for root, $XDG_DATA_HOME/senboost/logs otherwise
+//	Windows: %ProgramData%\SenBoost\logs when writable, otherwise
+//	         %LOCALAPPDATA%\SenBoost\logs
+//
+// SENBOOST_LOG_DIR always wins.
+func LogDir() string {
+	if dir := os.Getenv(EnvLogDir); dir != "" {
+		return dir
+	}
+	stateLogs := filepath.Join(StateDir(), "logs")
+	if runtime.GOOS == "windows" {
+		if logDirWritable(stateLogs) {
+			return stateLogs
+		}
+		return fallbackWindowsLogDir()
+	}
+	return stateLogs
+}
+
+// logDirWritable reports whether dir can be created (when missing) and a new
+// file can be created inside it. The probe file is removed immediately.
+func logDirWritable(dir string) bool {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false
+	}
+	file, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return false
+	}
+	name := file.Name()
+	_ = file.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+// fallbackWindowsLogDir is the per-user log directory used when
+// %ProgramData%\SenBoost\logs is not writable (for example when the GUI runs
+// without administrator rights and the service owns a restricted state dir).
+func fallbackWindowsLogDir() string {
+	local := os.Getenv("LOCALAPPDATA")
+	if local == "" {
+		if cache, err := os.UserCacheDir(); err == nil {
+			local = cache
+		}
+	}
+	if local == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			local = filepath.Join(home, "AppData", "Local")
+		}
+	}
+	if local == "" {
+		return filepath.Join(StateDir(), "logs")
+	}
+	return filepath.Join(local, "SenBoost", "logs")
 }
 
 // InstallerDiagLogPath returns the stable temp diagnostic copy of the

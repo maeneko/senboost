@@ -125,17 +125,29 @@ func unregisterService(_ string, log logFn) error {
 // need without running the whole helper as root.
 func systemdUnit(helperPath, stateDir, userName string) string {
 	var b strings.Builder
-	b.WriteString("[Unit]\nDescription=SenBoost privileged helper\nAfter=network.target\n\n[Service]\nType=simple\n")
+	b.WriteString("[Unit]\nDescription=SenBoost privileged helper\nAfter=network.target\n")
+	// Never give up restarting: a failed start limit would leave the unit
+	// dead while the GUI waits for its socket.
+	b.WriteString("StartLimitIntervalSec=0\n")
+	if stateDir != "" {
+		// At boot the state dir may live on another mount (encrypted /home):
+		// wait for it instead of binding the socket in a placeholder dir.
+		fmt.Fprintf(&b, "RequiresMountsFor=%s\n", systemdQuote(stateDir))
+	}
+	b.WriteString("\n[Service]\nType=simple\n")
 	if userName != "" {
 		fmt.Fprintf(&b, "User=%s\n", userName)
 	}
 	if stateDir != "" {
 		fmt.Fprintf(&b, "Environment=%s\n", systemdQuote("SENBOOST_STATE_DIR="+stateDir))
 	}
+	// Tells the helper it is a system service so it refuses the GUI's
+	// shutdown command; the app closing must not stop the bypass.
+	fmt.Fprintf(&b, "Environment=%s=1\n", EnvHelperService)
 	b.WriteString("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW\n")
 	b.WriteString("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n")
 	fmt.Fprintf(&b, "ExecStart=%s serve --engine=auto\n", systemdQuote(helperPath))
-	b.WriteString("Restart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n")
+	b.WriteString("Restart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n")
 	return b.String()
 }
 

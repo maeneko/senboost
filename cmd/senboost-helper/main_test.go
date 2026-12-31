@@ -10,6 +10,7 @@ import (
 	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/contract"
 	"github.com/maeneko/senboost/internal/helper/setup"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 // TestMain keeps the temp diagnostic installer log out of the real temp
@@ -73,6 +74,26 @@ func TestInstallerReporterWritesInstallerLogForCommand(t *testing.T) {
 	} {
 		if !strings.Contains(diagContent, want) {
 			t.Fatalf("temp diagnostic log missing %q:\n%s", want, diagContent)
+		}
+	}
+}
+
+func TestHelperLoggerWritesToTempDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(appdir.EnvLogDir, dir)
+	t.Setenv(logging.EnvLevel, "info")
+	logger, closeLog := openHelperLogger("serve")
+	logger.Info("hello helper", "mode", "console")
+	closeLog()
+
+	data, err := os.ReadFile(filepath.Join(dir, "helper.log"))
+	if err != nil {
+		t.Fatalf("helper.log was not written: %v", err)
+	}
+	content := string(data)
+	for _, want := range []string{"INFO  [helper] hello helper mode=console"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("helper.log missing %q:\n%s", want, content)
 		}
 	}
 }

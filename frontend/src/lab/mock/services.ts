@@ -1357,6 +1357,13 @@ export const AppService = {
   SetupMode(): Promise<boolean> {
     return Promise.resolve(setupModeFromURL() === 'setup')
   },
+  ReportClientError(source: string, message: string, details: string): Promise<void> {
+    // The lab has no backend log file; keep the call a silent no-op.
+    void source
+    void message
+    void details
+    return Promise.resolve()
+  },
 }
 
 /* Mirrors UpdateService: State returns the snapshot, Check flips to checking

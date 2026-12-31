@@ -5,7 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -26,6 +26,7 @@ import (
 	"github.com/maeneko/senboost/internal/app/updater"
 	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/contract"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 // Version is the application version reported to the UI and installer.
@@ -84,6 +85,14 @@ type runtime struct {
 	// when a setup window becomes the main app.
 	update *updater.Updater
 
+	// log is the application file logger (logs/app.log).
+	log *logging.Logger
+
+	// lastProbeStatus remembers the last probe status written to the log so
+	// progress snapshots do not flood it.
+	probeLogMu     sync.Mutex
+	lastProbeState contract.ProbeStatus
+
 	trayCapable   bool
 	trayAvailable atomic.Bool
 	setupMode     atomic.Bool
@@ -95,13 +104,18 @@ type runtime struct {
 }
 
 // run builds and runs the Wails application. It blocks until the app exits.
-func run(assets application.AssetOptions, opts runOptions) error {
+// rootLog is the application file logger opened in main before Wails starts.
+func run(assets application.AssetOptions, opts runOptions, rootLog *logging.Logger) error {
+	appLog := rootLog.Logger
+	clientLog := rootLog.Component("helperclient")
+	updateLog := rootLog.Component("updater")
 
 	if err := appdir.EnsureStateDir(); err != nil {
-		log.Printf("senboost: cannot create state dir: %v", err)
+		appLog.Warn("cannot create state dir", "dir", appdir.StateDir(), "error", err)
 	}
 	st, err := settings.Open(appdir.UISettingsPath())
 	if err != nil {
+		appLog.Error("open ui settings failed", "path", appdir.UISettingsPath(), "error", err)
 		return err
 	}
 
@@ -115,11 +129,11 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		legacy, hasLegacy = migrate.Read(appdir.StateDir())
 		if hasLegacy {
 			if err := migrate.ApplyUI(st, legacy); err != nil {
-				log.Printf("senboost: migrate ui settings: %v", err)
+				appLog.Warn("migrate ui settings", "error", err)
 			}
 			if !legacy.HasHelperFields() {
 				if err := migrate.Mark(appdir.StateDir(), legacy, migrate.Source()); err != nil {
-					log.Printf("senboost: write migration marker: %v", err)
+					appLog.Warn("write migration marker", "error", err)
 				} else {
 					hasLegacy = false
 				}
@@ -129,18 +143,21 @@ func run(assets application.AssetOptions, opts runOptions) error {
 
 	bus := events.New()
 	client := helperclient.New(appdir.SocketAddress())
+	client.SetLogger(clientLog)
 	client.OnPush(bus.HandlePush)
 	client.OnLink(bus.EmitLink)
 
 	trayCapable := tray.Available()
 	trayAvailable := trayCapable && !opts.setup
-	log.Printf("senboost: hidden=%v setup=%v tray=%v", opts.hidden, opts.setup, trayAvailable)
+	appLog.Info("app starting", "hidden", opts.hidden, "setup", opts.setup, "trayAvailable", trayAvailable,
+		"trayCapable", trayCapable, "socket", appdir.SocketAddress(), "stateDir", appdir.StateDir())
 
 	rt := &runtime{
 		client:      client,
 		bus:         bus,
 		settings:    st,
 		trayCapable: trayCapable,
+		log:         rootLog,
 	}
 	rt.trayAvailable.Store(trayAvailable)
 	rt.setupMode.Store(opts.setup)
@@ -148,6 +165,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	var theApp *application.App
 	update := updater.New(updater.Config{
 		CurrentVersion: Version,
+		Logger:         updateLog,
 		Emit: func(state contract.UpdateState) {
 			if theApp != nil {
 				theApp.Event.Emit(contract.EventUpdateState, state)
@@ -185,10 +203,10 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			// setup stays connected for the freshly launched GUI. A short
 			// beat lets the green 100% success state register before closing.
 			rt.restarting.Store(true)
-			go func() {
+			logging.Go(appLog, "restart-quit", func() {
 				time.Sleep(400 * time.Millisecond)
 				rt.quit()
-			}()
+			})
 			return nil
 		},
 		SetAlwaysOnTop: func(on bool) {
@@ -197,6 +215,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			}
 		},
 		Update: update,
+		Logger: appLog,
 	}
 
 	instanceMode := "app"
@@ -269,12 +288,19 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	rt.app = theApp
 
 	bus.SetEmitter(func(name string, data any) {
+		defer logging.Recover("app", appLog)
 		theApp.Event.Emit(name, data)
-		if name == contract.EventEngineState {
+		appLog.Debug("ui event emitted", "event", name)
+		switch name {
+		case contract.EventEngineState:
 			if status, ok := data.(contract.EngineStatus); ok {
 				if rt.tray != nil {
 					rt.tray.SetEngineRunning(status.State == contract.StateOn)
 				}
+			}
+		case contract.EventProbeState:
+			if state, ok := data.(contract.ProbeState); ok {
+				rt.logProbeState(appLog, state)
 			}
 		}
 	})
@@ -291,12 +317,12 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		MinHeight:        minHeight,
 		DisableResize:    !resizable,
 		BackgroundColour: application.NewRGB(250, 246, 240),
-		/* Linux: GTK4's client-side header draws a system-coloured strip with
-		   no app icon; the window is frameless and the web UI carries its own
-		   title bar (brand icon, drag region, window buttons). */
-		Frameless: goruntime.GOOS == "linux",
-		URL:       url,
-		Hidden:    opts.hidden && trayAvailable,
+		/* Linux keeps the native GTK frame; right after the window exists its
+		   default title bar is swapped for a GtkHeaderBar with the app icon
+		   (linux_header_linux.go). Windows and macOS use the native frame
+		   as-is. */
+		URL:    url,
+		Hidden: opts.hidden && trayAvailable,
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 42,
 			TitleBar:                application.MacTitleBarHiddenInset,
@@ -304,7 +330,18 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		},
 	}
 	rt.window = theApp.Window.NewWithOptions(windowOptions)
+	if goruntime.GOOS == "linux" {
+		// Native GtkHeaderBar with the app icon; it runs on the GTK main
+		// thread via InvokeSync and waits for the loop, so a failure only
+		// leaves the default GTK title bar in place.
+		logging.Go(appLog, "linux-header-bar", func() {
+			if err := installLinuxHeaderBar(); err != nil {
+				appLog.Warn("linux header bar failed", "error", err)
+			}
+		})
+	}
 	rt.window.RegisterHook(wailsevents.Common.WindowClosing, func(event *application.WindowEvent) {
+		defer logging.Recover("app", appLog)
 		if rt.forceQuit.Load() {
 			return
 		}
@@ -327,11 +364,12 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			// The desktop advertised a tray but Wails could not create it.
 			rt.trayAvailable.Store(false)
 			deps.TrayAvailable = false
+			appLog.Warn("tray unavailable: creation failed", "hidden", opts.hidden)
 			if opts.hidden {
 				rt.window.Show()
 			}
 		} else {
-			log.Printf("senboost: tray created")
+			appLog.Info("tray created")
 		}
 	}
 
@@ -342,6 +380,8 @@ func run(assets application.AssetOptions, opts runOptions) error {
 		client.Start(ctx)
 	}
 	theApp.OnShutdown(func() {
+		defer logging.Recover("app", appLog)
+		appLog.Info("app shutting down", "restarting", rt.restarting.Load())
 		rt.forceQuit.Store(true)
 		cancel()
 		// On update/reinstall the freshly installed helper must stay up (and
@@ -361,7 +401,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 	// Seed the UI with a first status snapshot as soon as the helper answers,
 	// then apply the preferences of the old Electron build exactly once.
 	if !opts.setup {
-		go func() {
+		logging.Go(appLog, "startup-seed", func() {
 			time.Sleep(300 * time.Millisecond)
 			deadline := time.Now().Add(10 * time.Second)
 			for {
@@ -373,7 +413,7 @@ func run(assets application.AssetOptions, opts runOptions) error {
 					break
 				}
 				if time.Now().After(deadline) {
-					log.Printf("senboost: helper did not answer, migration postponed")
+					appLog.Warn("helper did not answer; migration postponed")
 					return
 				}
 				time.Sleep(250 * time.Millisecond)
@@ -384,15 +424,15 @@ func run(assets application.AssetOptions, opts runOptions) error {
 			mctx, mcancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer mcancel()
 			if err := migrate.ApplyHelper(mctx, client, legacy); err != nil {
-				log.Printf("senboost: migrate helper settings: %v", err)
+				appLog.Warn("migrate helper settings", "error", err)
 				return
 			}
 			if err := migrate.Mark(appdir.StateDir(), legacy, migrate.Source()); err != nil {
-				log.Printf("senboost: write migration marker: %v", err)
+				appLog.Warn("write migration marker", "error", err)
 				return
 			}
-			log.Printf("senboost: imported settings from %s", migrate.Source())
-		}()
+			appLog.Info("imported settings from legacy app", "source", migrate.Source())
+		})
 
 		// One quiet update check per launch in normal app mode; manual checks
 		// and downloads/installs are driven from Settings. The short beat lets
@@ -413,10 +453,65 @@ func (r *runtime) startUpdateCheck() {
 	if u == nil {
 		return
 	}
-	go func() {
+	logging.Go(r.log.Logger, "update-check", func() {
 		time.Sleep(500 * time.Millisecond)
 		u.Check(context.Background())
-	}()
+	})
+}
+
+// logProbeState writes probe status transitions (start, done, cancelled,
+// error) to the application log with the best strategy, applied flag,
+// duration and per-result errors. Intermediate running snapshots are ignored.
+func (r *runtime) logProbeState(appLog *slog.Logger, state contract.ProbeState) {
+	r.probeLogMu.Lock()
+	prev := r.lastProbeState
+	r.lastProbeState = state.Status
+	r.probeLogMu.Unlock()
+	if prev == state.Status {
+		return
+	}
+	switch state.Status {
+	case contract.ProbeRunning:
+		appLog.Info("probe started", "total", state.Total, "checkTotal", state.CheckTotal, "wasRunning", state.WasRunning)
+	case contract.ProbeDone:
+		attrs := []any{
+			"best", state.BestStrategyID, "bestName", state.BestName, "applied", state.Applied,
+			"completed", state.Completed, "total", state.Total,
+			"duration", probeDurationSeconds(state.StartedAt, state.FinishedAt),
+			"message", state.Message,
+		}
+		if state.Error != "" {
+			attrs = append(attrs, "error", state.Error)
+		}
+		if state.Error != "" || state.BestStrategyID == "" {
+			appLog.Warn("probe finished", attrs...)
+		} else {
+			appLog.Info("probe finished", attrs...)
+		}
+		for _, result := range state.Results {
+			if result.Error != "" {
+				appLog.Warn("probe strategy failed", "strategy", result.StrategyID, "name", result.Name,
+					"error", result.Error, "started", result.Started, "score", result.Score, "total", result.Total)
+			}
+		}
+	case contract.ProbeCancelled:
+		appLog.Info("probe cancelled", "completed", state.Completed, "total", state.Total,
+			"duration", probeDurationSeconds(state.StartedAt, state.FinishedAt), "error", state.Error)
+	case contract.ProbeError:
+		appLog.Error("probe failed", "error", state.Error, "message", state.Message,
+			"completed", state.Completed, "total", state.Total)
+	}
+}
+
+// probeDurationSeconds renders the run duration from probe snapshot timestamps.
+func probeDurationSeconds(started, finished *time.Time) time.Duration {
+	if started == nil || finished == nil {
+		return 0
+	}
+	if d := finished.Sub(*started); d > 0 {
+		return d.Round(time.Millisecond)
+	}
+	return 0
 }
 
 // enterApp hands the standalone setup window over to the main app without
@@ -448,13 +543,14 @@ func (r *runtime) enterApp() error {
 		})
 		if r.tray != nil {
 			r.trayAvailable.Store(true)
-			log.Printf("senboost: tray created after setup")
+			r.log.Logger.Info("tray created after setup")
 		}
 	}
 
 	r.setupMode.Store(false)
 	if r.window != nil {
 		r.window.SetTitle("SenBoost")
+		updateLinuxHeaderTitle("SenBoost")
 		r.window.SetResizable(true)
 		r.window.SetMinSize(360, 560)
 		r.window.SetSize(520, 560)
@@ -463,7 +559,7 @@ func (r *runtime) enterApp() error {
 	// would otherwise sit on the version card's initial «Проверяем
 	// обновления…» forever because no check was ever started.
 	r.startUpdateCheck()
-	log.Printf("senboost: setup window switched to the main app")
+	r.log.Logger.Info("setup window switched to the main app")
 	return nil
 }
 
@@ -485,6 +581,9 @@ func (r *runtime) showWindow() {
 // the installer and the first window is already the app, it switches that
 // window into setup/maintenance mode instead of opening a competing window.
 func (r *runtime) handleSecondInstance(data application.SecondInstanceData) {
+	defer logging.Recover("app", r.log.Logger)
+	r.log.Logger.Info("second instance launch", "args", strings.Join(data.Args, " "),
+		"mode", data.AdditionalData["mode"])
 	r.showWindow()
 	if r.setupMode.Load() || r.app == nil {
 		return
@@ -510,9 +609,9 @@ func (r *runtime) handleSecondInstance(data application.SecondInstanceData) {
 		}
 		if payloadDir != "" && r.setupService != nil {
 			if err := r.setupService.SetPayloadDir(payloadDir); err != nil {
-				log.Printf("senboost: setup payload %q rejected: %v", payloadDir, err)
+				r.log.Logger.Warn("setup payload rejected", "path", payloadDir, "error", err)
 			} else {
-				log.Printf("senboost: setup payload ready at %s", payloadDir)
+				r.log.Logger.Info("setup payload ready", "path", payloadDir)
 			}
 		}
 		// The installer's folder (Downloads etc.) for a first-install log.
@@ -523,7 +622,7 @@ func (r *runtime) handleSecondInstance(data application.SecondInstanceData) {
 		if installerDir != "" && r.setupService != nil {
 			r.setupService.SetInstallerDir(installerDir)
 		}
-		log.Printf("senboost: switching the running app to setup mode")
+		r.log.Logger.Info("switching the running app to setup mode")
 		r.app.Event.Emit(contract.EventOpenSetup)
 	}
 }
@@ -561,22 +660,30 @@ func (r *runtime) toggleWindow() {
 }
 
 func (r *runtime) toggleEngine() {
-	go func() {
+	logging.Go(r.log.Logger, "tray-toggle-engine", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		status, _, err := r.client.Status(ctx)
 		if err != nil {
+			r.log.Logger.Warn("tray toggle: helper status failed", "error", err)
 			return
 		}
 		if status.State == contract.StateOn {
-			_, _ = r.client.Down(ctx)
+			if _, err := r.client.Down(ctx); err != nil {
+				r.log.Logger.Warn("tray toggle: engine stop failed", "error", err)
+			}
 			return
 		}
-		_, _ = r.client.Up(ctx, "")
-	}()
+		if _, err := r.client.Up(ctx, ""); err != nil {
+			r.log.Logger.Warn("tray toggle: engine start failed", "error", err)
+		}
+	})
 }
 
 func (r *runtime) quit() {
+	if r.log != nil {
+		r.log.Logger.Info("quit requested", "restarting", r.restarting.Load())
+	}
 	r.forceQuit.Store(true)
 	if r.app != nil {
 		r.app.Quit()

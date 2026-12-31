@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/maeneko/senboost/internal/helper/lists"
 	"github.com/maeneko/senboost/internal/helper/server"
 	"github.com/maeneko/senboost/internal/helper/setup"
+	"github.com/maeneko/senboost/internal/logging"
 )
 
 func main() {
@@ -45,40 +47,123 @@ func main() {
 	}
 }
 
-func run(args []string) error {
+func run(args []string) (retErr error) {
 	if len(args) == 0 {
 		return usageError()
 	}
 
 	switch args[0] {
-	case "serve":
-		return serve(args[1:])
-	case "service":
-		return runService(args[1:])
-	case "setup":
-		return install(args[1:])
-	case "remove":
-		return remove(args[1:])
-	case "service-install":
-		return serviceInstall(args[1:])
-	case "service-remove":
-		return serviceRemove(args[1:])
-	case "service-enable":
-		return serviceEnable(args[1:])
-	case "service-disable":
-		return serviceDisable(args[1:])
 	case "version", "--version":
 		fmt.Println(contract.HelperVersion)
 		return nil
-	case "smoke":
-		return smoke(args[1:])
-	case "--smoke":
-		return smoke(args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return nil
+	}
+
+	command := args[0]
+	switch command {
+	case "serve", "service", "setup", "remove", "service-install", "service-remove", "service-enable", "service-disable", "smoke", "--smoke":
 	default:
 		return usageError()
+	}
+
+	// --state-dir (Linux setup/remove/service-*): apply it before opening the
+	// log so helper.log lands in the state directory being operated on.
+	applyStateDirFlag(args[1:])
+
+	// Every real subcommand opens logs/helper.log early: serve mirrors to
+	// stderr (journald on Linux systemd), the Windows service writes the file
+	// only, and setup/remove/service-* keep their installer.log too.
+	root, closeLog := openHelperLogger(command)
+	defer closeLog()
+	defer logging.RecoverFatal("helper", root.Logger)
+	defer func() {
+		if retErr != nil {
+			root.Error("command failed", "command", command, "error", retErr)
+		}
+	}()
+
+	logging.SessionHeader(root.Logger, contract.HelperVersion, helperLogMode(command),
+		"command", command,
+		"args", strings.Join(args[1:], " "),
+		"logFile", root.Path(),
+	)
+
+	switch command {
+	case "serve":
+		return serve(args[1:], root)
+	case "service":
+		return runService(args[1:], root)
+	case "setup":
+		return install(args[1:], root)
+	case "remove":
+		return remove(args[1:], root)
+	case "service-install":
+		return serviceInstall(args[1:], root)
+	case "service-remove":
+		return serviceRemove(args[1:], root)
+	case "service-enable":
+		return serviceEnable(args[1:], root)
+	case "service-disable":
+		return serviceDisable(args[1:], root)
+	default: // smoke / --smoke
+		return smoke(args[1:])
+	}
+}
+
+// applyStateDirFlag picks --state-dir out of the raw arguments before the
+// logger is opened, so the helper log goes to the same state directory the
+// command (install/remove/service-*) is told to operate on. The flag parsers
+// still apply it afterwards; this only makes it visible to appdir earlier.
+func applyStateDirFlag(args []string) {
+	for i, arg := range args {
+		switch {
+		case arg == "--state-dir" || arg == "-state-dir":
+			if i+1 < len(args) && args[i+1] != "" {
+				_ = os.Setenv(appdir.EnvStateDir, args[i+1])
+			}
+		case strings.HasPrefix(arg, "--state-dir="):
+			if dir := strings.TrimPrefix(arg, "--state-dir="); dir != "" {
+				_ = os.Setenv(appdir.EnvStateDir, dir)
+			}
+		}
+	}
+}
+
+// openHelperLogger opens logs/helper.log in appdir.LogDir(). Console-style
+// commands mirror every line to stderr as well, so terminals and journald keep
+// showing them; the Windows SCM service has no console and writes the file
+// only. The logger is always usable: when the file cannot be opened a single
+// warning goes to stderr and lines fall back to the mirror.
+func openHelperLogger(command string) (*logging.Logger, func()) {
+	opts := logging.Options{
+		Dir:       appdir.LogDir(),
+		FileName:  "helper",
+		Component: "helper",
+		Mirror:    os.Stderr,
+	}
+	if runtime.GOOS == "windows" && command == "service" {
+		opts.Mirror = nil
+		opts.Warn = nil
+	}
+	l, _ := logging.Open(opts)
+	chownHelperLogToStateDir(l.Path())
+	return l, func() { _ = l.Close() }
+}
+
+// helperLogMode names the session mode recorded in the session header line.
+func helperLogMode(command string) string {
+	switch command {
+	case "serve":
+		if os.Getenv(setup.EnvHelperService) == "1" {
+			return "systemd"
+		}
+		return "console"
+	case "service":
+		return "service"
+	default:
+		return command
 	}
 }
 
@@ -155,19 +240,24 @@ func newHelperRuntime(opts serveOptions, logger *slog.Logger) (*helperRuntime, e
 	case "fake":
 		eng = engine.NewFake()
 	default:
-		return nil, fmt.Errorf("unsupported engine %q: use auto or fake", opts.engineName)
+		err := fmt.Errorf("unsupported engine %q: use auto or fake", opts.engineName)
+		logger.Error("helper init failed", "error", err)
+		return nil, err
 	}
 
 	if err := appdir.EnsureStateDir(); err != nil {
+		logger.Error("helper init failed: create state dir", "dir", appdir.StateDir(), "error", err)
 		return nil, err
 	}
 
 	cfg, err := config.Open(appdir.EngineConfigPath())
 	if err != nil {
+		logger.Error("helper init failed: open config", "path", appdir.EngineConfigPath(), "error", err)
 		return nil, fmt.Errorf("open config: %w", err)
 	}
 	store, err := lists.Open(appdir.ListsDir())
 	if err != nil {
+		logger.Error("helper init failed: open lists", "dir", appdir.ListsDir(), "error", err)
 		return nil, fmt.Errorf("open lists: %w", err)
 	}
 	// Apply the saved Game Filter settings before the dispatch is wired, so
@@ -175,13 +265,14 @@ func newHelperRuntime(opts serveOptions, logger *slog.Logger) (*helperRuntime, e
 	// mode and port ranges.
 	_ = eng.SetGameFilter(cfg.Get().GameFilter)
 	dispatch := helper.NewDispatch(eng, cfg, store, contract.HelperVersion)
+	dispatch.SetLogger(logger)
 
 	addr := opts.socket
 	if addr == "" {
 		addr = appdir.SocketAddress()
 	}
 
-	srv := server.New(addr, dispatch, logger)
+	srv := server.New(addr, dispatch, logger.With("component", "server"))
 	if err := srv.Listen(); err != nil {
 		return nil, err
 	}
@@ -205,11 +296,19 @@ func (r *helperRuntime) startAutostart(ctx context.Context) {
 	}
 	strategy := helper.StartupStrategy(cfg)
 	r.logger.Info("engine autoStart is enabled; starting engine", "strategy", strategy)
-	go func() {
-		if err := r.engine.Start(ctx, strategy); err != nil && !errors.Is(err, context.Canceled) {
-			r.logger.Error("autoStart failed", "error", err)
+	logging.Go(r.logger, "autostart", func() {
+		started := time.Now()
+		if err := r.engine.Start(ctx, strategy); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				r.logger.Error("autoStart failed", "strategy", strategy, "error", err,
+					"duration", time.Since(started).Round(time.Millisecond))
+			}
+			return
 		}
-	}()
+		status := r.engine.Status()
+		r.logger.Info("autoStart started engine", "strategy", strategy, "backend", status.Backend,
+			"pid", status.EnginePID, "duration", time.Since(started).Round(time.Millisecond))
+	})
 }
 
 // vpnStopMessage is the journal line connected clients see when a SenAWG VPN
@@ -232,18 +331,31 @@ func (r *helperRuntime) startVPNMonitor(ctx context.Context) {
 			r.dispatch.EngineLog(vpnStopMessage)
 		},
 		Log: func(message string) {
-			r.logger.Debug(message)
+			if strings.Contains(message, "failed") {
+				r.logger.Warn(message)
+				return
+			}
+			r.logger.Info(message)
 		},
 	}
-	go monitor.Run(ctx)
+	r.logger.Debug("starting SenAWG VPN monitor", "interval", "1s")
+	logging.Go(r.logger, "vpnmonitor", func() {
+		monitor.Run(ctx)
+	})
 }
 
-func serve(args []string) error {
+func serve(args []string, root *logging.Logger) error {
 	opts, err := parseServeFlags("serve", args)
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := root.Logger
+	addr := opts.socket
+	if addr == "" {
+		addr = appdir.SocketAddress()
+	}
+	logger.Info("helper serve starting", "engineFlag", opts.engineName, "socket", addr,
+		"stateDir", appdir.StateDir(), "assets", appdir.Zapret2Dir(), "pid", os.Getpid())
 	rt, err := newHelperRuntime(opts, logger)
 	if err != nil {
 		return err
@@ -254,7 +366,19 @@ func serve(args []string) error {
 	defer stop()
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
-	rt.dispatch.Shutdown = cancel
+	if os.Getenv(setup.EnvHelperService) == "1" {
+		// Started by systemd: quitting the GUI must not stop the service,
+		// only `systemctl stop` does (same contract as the Windows SCM
+		// service). Otherwise the app's shutdown command would exit the
+		// helper with code 0 and Restart=on-failure would not bring it back.
+		rt.dispatch.RefuseShutdown = true
+		logger.Info("running as system service: shutdown from the app is refused")
+	} else {
+		rt.dispatch.Shutdown = func() {
+			logger.Info("shutdown requested: stopping helper")
+			cancel()
+		}
+	}
 
 	rt.startAutostart(ctx)
 	rt.startVPNMonitor(ctx)
@@ -262,6 +386,7 @@ func serve(args []string) error {
 	err = rt.server.Serve(ctx)
 	_ = rt.server.Close()
 	if err != nil {
+		logger.Error("helper server stopped", "error", err)
 		return err
 	}
 	logger.Info("helper stopped")
@@ -316,7 +441,7 @@ func newInstallerReporter(progressPath, logDir, target, command string, create b
 	return rep, nil
 }
 
-func install(args []string) error {
+func install(args []string, root *logging.Logger) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	installerDir := fs.String("installer-dir", "", "folder holding the setup file; a first install writes installer.log there")
@@ -345,6 +470,7 @@ func install(args []string) error {
 	if err != nil {
 		return err
 	}
+	rep.SetLogger(root.Component("setup"))
 	defer rep.Close()
 	rep.Logf("invocation: senboost-helper setup target=%s logDir=%s installerDir=%q firstInstall=%v",
 		resolved, logDir, *installerDir, !hasInstalledManifest(resolved))
@@ -382,7 +508,7 @@ func install(args []string) error {
 	return nil
 }
 
-func remove(args []string) error {
+func remove(args []string, root *logging.Logger) error {
 	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	stateDir := fs.String("state-dir", "", "GUI state directory the installed service should use (Linux)")
@@ -401,6 +527,7 @@ func remove(args []string) error {
 	if err != nil {
 		return err
 	}
+	rep.SetLogger(root.Component("setup"))
 	defer rep.Close()
 	rep.Logf("invocation: senboost-helper remove target=%s (log: temp diagnostic only)", resolvedTarget(*target))
 
@@ -409,7 +536,7 @@ func remove(args []string) error {
 	return err
 }
 
-func serviceInstall(args []string) error {
+func serviceInstall(args []string, root *logging.Logger) error {
 	fs := flag.NewFlagSet("service-install", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	progressPath := fs.String("progress", "", "JSONL progress file")
@@ -420,6 +547,7 @@ func serviceInstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	rep.SetLogger(root.Component("setup"))
 	defer rep.Close()
 
 	runErr := func() error {
@@ -435,7 +563,7 @@ func serviceInstall(args []string) error {
 	return runErr
 }
 
-func serviceRemove(args []string) error {
+func serviceRemove(args []string, root *logging.Logger) error {
 	fs := flag.NewFlagSet("service-remove", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	progressPath := fs.String("progress", "", "JSONL progress file")
@@ -446,6 +574,7 @@ func serviceRemove(args []string) error {
 	if err != nil {
 		return err
 	}
+	rep.SetLogger(root.Component("setup"))
 	defer rep.Close()
 
 	runErr := func() error {
@@ -460,7 +589,7 @@ func serviceRemove(args []string) error {
 	return runErr
 }
 
-func serviceEnable(args []string) error {
+func serviceEnable(args []string, root *logging.Logger) error {
 	fs := flag.NewFlagSet("service-enable", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	progressPath := fs.String("progress", "", "JSONL progress file")
@@ -471,6 +600,7 @@ func serviceEnable(args []string) error {
 	if err != nil {
 		return err
 	}
+	rep.SetLogger(root.Component("setup"))
 	defer rep.Close()
 
 	runErr := func() error {
@@ -486,7 +616,7 @@ func serviceEnable(args []string) error {
 	return runErr
 }
 
-func serviceDisable(args []string) error {
+func serviceDisable(args []string, root *logging.Logger) error {
 	fs := flag.NewFlagSet("service-disable", flag.ContinueOnError)
 	target := fs.String("target", "", "install directory (default: platform path)")
 	progressPath := fs.String("progress", "", "JSONL progress file")
@@ -497,6 +627,7 @@ func serviceDisable(args []string) error {
 	if err != nil {
 		return err
 	}
+	rep.SetLogger(root.Component("setup"))
 	defer rep.Close()
 
 	runErr := func() error {

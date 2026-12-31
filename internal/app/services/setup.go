@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/maeneko/senboost/internal/app/serviceprobe"
 	"github.com/maeneko/senboost/internal/appdir"
 	"github.com/maeneko/senboost/internal/contract"
+	"github.com/maeneko/senboost/internal/logging"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -250,7 +252,12 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	if firstInstall {
 		primaryLogDir = installerDir
 	}
-	logf := func(format string, args ...any) { appendInstallerLogTo(primaryLogDir, format, args...) }
+	setupLog := s.deps.log("setup")
+	logf := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		appendInstallerLogTo(primaryLogDir, "%s", msg)
+		setupLogLine(setupLog, msg)
+	}
 	payloadDir := s.currentPayloadDir()
 	logf("setup started: target=%s desktopShortcut=%v payload=%q firstInstall=%v", target, desktopShortcut, payloadDir, firstInstall)
 	logf("resolve: requested target=%q -> %s (platform default=%q)", requestedTarget, target, installTarget())
@@ -279,14 +286,12 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	}
 	logf("helper path: %s", helperPath)
 
-	progressFile, err := os.CreateTemp("", "senboost-setup-*.jsonl")
+	progressPath, cleanupProgress, err := createProgressFile("setup")
 	if err != nil {
 		logf("result: error: create progress file: %v", err)
 		return contract.SetupProgress{}, err
 	}
-	progressPath := progressFile.Name()
-	_ = progressFile.Close()
-	defer os.Remove(progressPath)
+	defer cleanupProgress()
 	logf("progress file: %s", progressPath)
 
 	args := []string{"setup", "--target", target, "--progress", progressPath}
@@ -351,28 +356,7 @@ func (s *SetupService) Install(target string, desktopShortcut bool) (contract.Se
 	logf("launching: %s %s", helperPath, strings.Join(args, " "))
 
 	runDone := make(chan error, 1)
-	go func() {
-		if os.Getenv("SENBOOST_SETUP_NO_ELEVATE") == "1" {
-			logf("elevation: skipped (SENBOOST_SETUP_NO_ELEVATE=1), running helper directly")
-			cmd := exec.Command(helperPath, args...)
-			output, runErr := cmd.CombinedOutput()
-			if runErr != nil {
-				runErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
-				logf("helper exec failed: %v", runErr)
-				runDone <- runErr
-				return
-			}
-			runDone <- nil
-			return
-		}
-		if runErr := elevate.Run(helperPath, args); runErr != nil {
-			logf("elevation launch failed: %v", runErr)
-			runDone <- runErr
-			return
-		}
-		logf("elevation: launched (waiting for the elevated helper)")
-		runDone <- nil
-	}()
+	launchHelperProcess(setupLog, helperPath, args, logf, runDone)
 
 	final, err := s.tailProgress(progressPath, runDone)
 	if err == nil && final.Done && final.Error == "" {
@@ -413,6 +397,29 @@ func (s *SetupService) setAlwaysOnTop(on bool) {
 func isRegularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// createProgressFile pre-creates the JSONL progress file inside a private
+// 0700 temp directory owned by the GUI user. On Linux fs.protected_regular
+// forbids root from opening a user-owned file in the sticky world-writable
+// /tmp with O_CREAT, which broke elevated helper runs (pkexec: "permission
+// denied" on the progress file). Inside the private directory the elevated
+// helper opens the existing user-owned file, keeping its owner and mode, so
+// the GUI can still read it afterwards.
+func createProgressFile(name string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "senboost-progress-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, "senboost-"+name+".jsonl")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	_ = f.Close()
+	return path, cleanup, nil
 }
 
 func (s *SetupService) tailProgress(path string, runDone <-chan error) (contract.SetupProgress, error) {
@@ -469,7 +476,15 @@ func (s *SetupService) tailProgress(path string, runDone <-chan error) (contract
 				return last, err
 			}
 			if time.Now().After(deadline) {
-				err := errors.New("истекло время ожидания установки")
+				// The elevated helper never reported a terminal step (crashed,
+				// killed or blocked before it could write one). Say where the
+				// details are instead of a bare timeout.
+				step := last.Step
+				if step == "" {
+					step = "-"
+				}
+				where := fmt.Sprintf("шаг %s %d%%", step, last.Percent)
+				err := fmt.Errorf("истекло время ожидания установки (%s): подробности в logs/helper.log и installer.log", where)
 				s.deps.Bus.EmitSetup(contract.SetupProgress{Step: "error", Percent: last.Percent, Done: true, Error: err.Error()})
 				return last, err
 			}
@@ -585,7 +600,12 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 	// Uninstall logs only to the temp diagnostic copy: no [app] lines are
 	// appended to <target>/installer.log (setup.Remove deletes the old one and
 	// the helper's remove session logs to temp too).
-	logf := func(format string, args ...any) { appendInstallerLogTo("", format, args...) }
+	setupLog := s.deps.log("setup")
+	logf := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		appendInstallerLogTo("", "%s", msg)
+		setupLogLine(setupLog, msg)
+	}
 	logf("remove started: target=%s", target)
 	logf("installer log: temp diagnostic log only")
 	helperPath := installedHelperPath(target)
@@ -620,14 +640,12 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 		s.deps.Client.Close()
 	}
 
-	progressFile, err := os.CreateTemp("", "senboost-remove-*.jsonl")
+	progressPath, cleanupProgress, err := createProgressFile("remove")
 	if err != nil {
 		logf("result: error: create progress file: %v", err)
 		return fail(err)
 	}
-	progressPath := progressFile.Name()
-	_ = progressFile.Close()
-	defer os.Remove(progressPath)
+	defer cleanupProgress()
 	logf("progress file: %s", progressPath)
 
 	args := []string{"remove", "--target", target, "--progress", progressPath}
@@ -639,28 +657,7 @@ func (s *SetupService) Uninstall() (contract.SetupProgress, error) {
 	logf("launching: %s %s", helperPath, strings.Join(args, " "))
 
 	runDone := make(chan error, 1)
-	go func() {
-		if os.Getenv("SENBOOST_SETUP_NO_ELEVATE") == "1" {
-			logf("elevation: skipped (SENBOOST_SETUP_NO_ELEVATE=1), running helper directly")
-			cmd := exec.Command(helperPath, args...)
-			output, runErr := cmd.CombinedOutput()
-			if runErr != nil {
-				runErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
-				logf("helper exec failed: %v", runErr)
-				runDone <- runErr
-				return
-			}
-			runDone <- nil
-			return
-		}
-		if runErr := elevate.Run(helperPath, args); runErr != nil {
-			logf("elevation launch failed: %v", runErr)
-			runDone <- runErr
-			return
-		}
-		logf("elevation: launched (waiting for the elevated helper)")
-		runDone <- nil
-	}()
+	launchHelperProcess(setupLog, helperPath, args, logf, runDone)
 
 	final, err := s.tailProgress(progressPath, runDone)
 	if err != nil {
@@ -735,7 +732,12 @@ func (s *SetupService) runServiceCommand(subcommand string) (contract.SetupProgr
 	}
 	started := time.Now()
 	// Service-only commands keep logging into the install target (+ temp).
-	logf := func(format string, args ...any) { appendInstallerLogTo(target, format, args...) }
+	setupLog := s.deps.log("setup")
+	logf := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		appendInstallerLogTo(target, "%s", msg)
+		setupLogLine(setupLog, msg)
+	}
 	logf("%s started: target=%s", subcommand, target)
 	logf("installer log: %s", filepath.Join(target, InstallerLogName))
 	helperPath := installedHelperPath(target)
@@ -767,20 +769,50 @@ func (s *SetupService) runServiceCommand(subcommand string) (contract.SetupProgr
 		s.deps.Client.Close()
 	}
 
-	progressFile, err := os.CreateTemp("", "senboost-"+subcommand+"-*.jsonl")
+	progressPath, cleanupProgress, err := createProgressFile(subcommand)
 	if err != nil {
 		logf("result: error: create progress file: %v", err)
 		return fail(err)
 	}
-	progressPath := progressFile.Name()
-	_ = progressFile.Close()
-	defer os.Remove(progressPath)
+	defer cleanupProgress()
 	logf("progress file: %s", progressPath)
 
 	args := []string{subcommand, "--target", target, "--progress", progressPath}
 	logf("launching: %s %s", helperPath, strings.Join(args, " "))
 	runDone := make(chan error, 1)
+	launchHelperProcess(setupLog, helperPath, args, logf, runDone)
+	final, err := s.tailProgress(progressPath, runDone)
+	logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
+	if err != nil {
+		logf("result: error: %v", err)
+	} else {
+		logf("result: ok")
+	}
+	return final, err
+}
+
+// setupLogLine mirrors one installer-log line into the application log with
+// the setup component: error/failure lines at ERROR, everything else at INFO.
+func setupLogLine(l *slog.Logger, msg string) {
+	lower := strings.ToLower(msg)
+	if strings.HasPrefix(msg, "result: error") || strings.Contains(lower, "failed") || strings.Contains(msg, "error:") {
+		l.Error(msg)
+		return
+	}
+	l.Info(msg)
+}
+
+// launchHelperProcess starts the (elevated) helper installer process in a
+// goroutine and reports the launch result on runDone. A panic is logged and
+// reported as an error so the progress tail never waits for a dead goroutine.
+func launchHelperProcess(logger *slog.Logger, helperPath string, args []string, logf func(string, ...any), runDone chan<- error) {
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logging.LogPanic("setup", logger, r)
+				runDone <- fmt.Errorf("launcher panic: %v", r)
+			}
+		}()
 		if os.Getenv("SENBOOST_SETUP_NO_ELEVATE") == "1" {
 			logf("elevation: skipped (SENBOOST_SETUP_NO_ELEVATE=1), running helper directly")
 			cmd := exec.Command(helperPath, args...)
@@ -802,14 +834,6 @@ func (s *SetupService) runServiceCommand(subcommand string) (contract.SetupProgr
 		logf("elevation: launched (waiting for the elevated helper)")
 		runDone <- nil
 	}()
-	final, err := s.tailProgress(progressPath, runDone)
-	logf("elapsed: %s", time.Since(started).Round(time.Millisecond))
-	if err != nil {
-		logf("result: error: %v", err)
-	} else {
-		logf("result: ok")
-	}
-	return final, err
 }
 
 func helperBinaryName() string {

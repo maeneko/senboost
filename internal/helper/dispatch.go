@@ -5,13 +5,17 @@ package helper
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/maeneko/senboost/internal/contract"
 	"github.com/maeneko/senboost/internal/helper/config"
 	"github.com/maeneko/senboost/internal/helper/engine"
 	"github.com/maeneko/senboost/internal/helper/lists"
+	"github.com/maeneko/senboost/internal/logging"
 	"github.com/maeneko/senboost/internal/probe"
 )
 
@@ -34,6 +38,44 @@ type Dispatch struct {
 	mu      sync.Mutex
 	subs    map[int]chan contract.Push
 	nextSub int
+
+	// baseLog is the persistent logger injected by the runtime. Until
+	// SetLogger is called (unit tests) diagnostics are discarded.
+	baseLog atomic.Pointer[slog.Logger]
+
+	// statusMu guards lastStatus, the latest engine snapshot cached for the
+	// engine log attributes. EngineLog is emitted while the engine holds its
+	// own lock, so the snapshot must be stored by EngineStateChanged instead
+	// of calling Engine.Status() from the logging path.
+	statusMu   sync.Mutex
+	lastStatus engine.Status
+}
+
+// SetLogger attaches the persistent logger: dispatch failures go to
+// [dispatch], engine state and log lines to [engine], and the probe lifecycle
+// to [probe]. Passing nil discards diagnostics.
+func (d *Dispatch) SetLogger(l *slog.Logger) {
+	if l == nil {
+		d.baseLog.Store(nil)
+	} else {
+		d.baseLog.Store(l)
+	}
+	if d.Probe != nil {
+		if l == nil {
+			d.Probe.SetLogger(nil)
+		} else {
+			d.Probe.SetLogger(l.With("component", "probe"))
+		}
+	}
+}
+
+// component returns the logger tagged with tag, or a discarding logger.
+func (d *Dispatch) component(tag string) *slog.Logger {
+	l := d.baseLog.Load()
+	if l == nil {
+		return logging.Discard()
+	}
+	return l.With("component", tag)
 }
 
 // NewDispatch wires the engine to its stores, starts forwarding engine
@@ -70,8 +112,16 @@ func (d *Dispatch) NewProbeRunner(cfg ProbeConfig) *ProbeRunner {
 	return NewProbeRunner(cfg)
 }
 
-// SetProbe replaces the probe runner (tests and future injected suites).
-func (d *Dispatch) SetProbe(r *ProbeRunner) { d.Probe = r }
+// SetProbe replaces the probe runner (tests and future injected suites). The
+// probe inherits the dispatch logger when one is installed.
+func (d *Dispatch) SetProbe(r *ProbeRunner) {
+	d.Probe = r
+	if r != nil {
+		if l := d.baseLog.Load(); l != nil {
+			r.SetLogger(l.With("component", "probe"))
+		}
+	}
+}
 
 // broadcastProbe fans a probe snapshot out as probe:state.
 func (d *Dispatch) broadcastProbe(state contract.ProbeState) {
@@ -94,15 +144,48 @@ func (d *Dispatch) Subscribe() (<-chan contract.Push, func()) {
 	}
 }
 
-// EngineStateChanged implements engine.Observer.
+// EngineStateChanged implements engine.Observer. It caches the snapshot for
+// the engine log attributes and writes state transitions to [engine].
 func (d *Dispatch) EngineStateChanged(status engine.Status) {
+	d.statusMu.Lock()
+	d.lastStatus = status
+	d.statusMu.Unlock()
+
 	st := d.toContract(status)
 	d.broadcast(contract.Push{OK: true, Event: contract.EventEngineState, Status: &st})
+
+	log := d.component("engine")
+	switch status.State {
+	case engine.StateOn:
+		log.Info("engine state: on", "strategy", status.StrategyID, "backend", status.Backend, "pid", status.EnginePID)
+	case engine.StateOff:
+		log.Info("engine state: off", "strategy", status.StrategyID, "backend", status.Backend, "pid", status.EnginePID)
+	case engine.StateError:
+		log.Error("engine state: error", "strategy", status.StrategyID, "backend", status.Backend, "error", status.Error)
+	default:
+		log.Debug("engine state: "+string(status.State), "strategy", status.StrategyID, "backend", status.Backend)
+	}
 }
 
-// EngineLog implements engine.Observer.
+// EngineLog implements engine.Observer. Every line the engine emits (start,
+// is on, stopped, unexpected exit with exit code and last log, nft errors,
+// SenAWG block) is routed into the persistent logger with the last known
+// strategy/backend/pid, and fanned out to watch subscribers.
 func (d *Dispatch) EngineLog(line string) {
 	d.broadcast(contract.Push{OK: true, Event: contract.EventEngineLog, Lines: []string{line}})
+
+	d.statusMu.Lock()
+	st := d.lastStatus
+	d.statusMu.Unlock()
+	attrs := []any{"strategy", st.StrategyID, "backend", st.Backend, "pid", st.EnginePID}
+	log := d.component("engine")
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "unexpectedly") || strings.Contains(lower, "error") ||
+		strings.Contains(lower, "failed") || strings.Contains(lower, "nft") {
+		log.Error(line, attrs...)
+		return
+	}
+	log.Info(line, attrs...)
 }
 
 func (d *Dispatch) broadcast(push contract.Push) {
@@ -136,8 +219,25 @@ func probeErrorResponse(seq int64, err error) contract.Response {
 }
 
 // Handle executes one request. watch is acked by the server, which then
-// consumes the subscription channel.
+// consumes the subscription channel. Failed requests are written to
+// [dispatch] with the command name, error code and error text; successful
+// requests are logged at debug.
 func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Response {
+	resp := d.handle(ctx, req)
+	log := d.component("dispatch")
+	if !resp.OK {
+		msg := "request failed"
+		if req.Cmd == contract.CmdShutdown {
+			msg = "shutdown refused"
+		}
+		log.Warn(msg, "cmd", req.Cmd, "code", string(resp.Code), "error", resp.Message, "seq", req.Seq)
+		return resp
+	}
+	log.Debug("request ok", "cmd", req.Cmd, "seq", req.Seq)
+	return resp
+}
+
+func (d *Dispatch) handle(ctx context.Context, req contract.Request) contract.Response {
 	if d.probeBusy(req.Cmd) {
 		// Starting, stopping or switching the engine mid-probe would corrupt
 		// the run; the probe owns the engine until it finishes or is cancelled.
@@ -277,6 +377,7 @@ func (d *Dispatch) Handle(ctx context.Context, req contract.Request) contract.Re
 			return contract.NewError(contract.CodeNoAccess,
 				"служба SenBoost Helper не останавливается из приложения").Response(req.Seq)
 		}
+		d.component("dispatch").Info("shutdown requested", "cmd", req.Cmd, "seq", req.Seq)
 		return contract.Response{Seq: req.Seq, OK: true, Status: d.status()}
 
 	default:

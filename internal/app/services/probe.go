@@ -25,7 +25,12 @@ func (s *ProbeService) requestContext() (context.Context, context.CancelFunc) {
 func (s *ProbeService) State() (contract.ProbeState, error) {
 	ctx, cancel := s.requestContext()
 	defer cancel()
-	return s.deps.Client.ProbeState(ctx)
+	st, err := s.deps.Client.ProbeState(ctx)
+	if err != nil {
+		s.deps.log("app").Warn("probe state request failed", "error", err)
+		return st, err
+	}
+	return st, nil
 }
 
 // Start begins probing every strategy; the helper answers with the running
@@ -33,12 +38,26 @@ func (s *ProbeService) State() (contract.ProbeState, error) {
 func (s *ProbeService) Start() (contract.ProbeState, error) {
 	ctx, cancel := s.requestContext()
 	defer cancel()
-	return s.deps.Client.ProbeStart(ctx)
+	s.deps.log("app").Info("probe start requested")
+	st, err := s.deps.Client.ProbeStart(ctx)
+	if err != nil {
+		s.deps.log("app").Error("probe start failed", "error", err)
+		return st, err
+	}
+	s.deps.log("app").Info("probe started", "status", string(st.Status), "total", st.Total, "checkTotal", st.CheckTotal)
+	return st, nil
 }
 
 // Cancel stops the running probe and restores the previous strategy.
 func (s *ProbeService) Cancel() (contract.ProbeState, error) {
 	ctx, cancel := s.requestContext()
 	defer cancel()
-	return s.deps.Client.ProbeCancel(ctx)
+	s.deps.log("app").Info("probe cancel requested")
+	st, err := s.deps.Client.ProbeCancel(ctx)
+	if err != nil {
+		s.deps.log("app").Warn("probe cancel failed", "error", err)
+		return st, err
+	}
+	s.deps.log("app").Info("probe cancel sent", "status", string(st.Status))
+	return st, nil
 }

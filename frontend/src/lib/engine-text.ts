@@ -98,7 +98,13 @@ const SETUP_HELPER_MISSING = /senboost-helper (не найден|not found)|no s
 export const SETUP_WRITE_HINT =
   'Нет прав на запись в каталог установки. Запустите установщик от администратора.'
 export const SETUP_HELPER_HINT = 'Не найден компонент службы. Переустановите приложение.'
+export const SETUP_CANCELLED_HINT = 'Запрос прав администратора отменён. Попробуйте ещё раз и подтвердите запрос.'
 export const SETUP_FALLBACK = 'Установка не удалась. Попробуйте ещё раз.'
+
+/* Elevation was refused: a dismissed UAC prompt (errno 1223, English Go text
+   or our Russian wording) or a dismissed/failed pkexec prompt on Linux. */
+const SETUP_ELEVATION_CANCELLED =
+  /UAC отменён|operation (?:was )?cancel+ed by the user|ERROR_CANCELLED|\b1223\b|request dismissed|not authorized/i
 
 /** Human phrase for an install failure; the raw text stays in the log. */
 export function setupError(raw: string | undefined): string {
@@ -106,6 +112,7 @@ export function setupError(raw: string | undefined): string {
   if (text) console.warn('[senboost] setup error (log only):', text)
   if (SETUP_WRITE_DENIED.test(text)) return SETUP_WRITE_HINT
   if (SETUP_HELPER_MISSING.test(text)) return SETUP_HELPER_HINT
+  if (SETUP_ELEVATION_CANCELLED.test(text)) return SETUP_CANCELLED_HINT
   return SETUP_FALLBACK
 }
 

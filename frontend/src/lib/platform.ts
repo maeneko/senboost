@@ -3,10 +3,8 @@
  *
  * The macOS window is created with a hidden-inset title bar (see app.go), so the
  * traffic lights float over the page and the layout has to reserve room for
- * them. Windows keeps its native frame and needs nothing. Linux creates the
- * window frameless: the GTK header is gone, and the page draws its own title
- * bar (components/window-bar.tsx) with the app icon, a drag region and the
- * window buttons, so CSS has to reserve the same kind of strip.
+ * them. Windows and Linux keep their native frame (on Linux the title bar is a
+ * GtkHeaderBar with the app icon, linux_header_linux.go) and need nothing.
  */
 
 export type Platform = 'mac' | 'linux' | 'other'
@@ -21,8 +19,8 @@ export function detectPlatform(): Platform {
 }
 
 /* Lab only: `?lab=1&platform=linux` (or mac / windows) forces the host platform
-   so the preview can show the Linux window bar and the Windows client geometry
-   without a VM. Ignored outside the lab. */
+   so the preview can show the Windows client geometry without a VM. Ignored
+   outside the lab. */
 function labPlatformOverride(): Platform | null {
   if (typeof window === 'undefined') return null
   const params = new URLSearchParams(window.location.search)

@@ -22,6 +22,8 @@ The frontend lab for UI work: `cd frontend && npm run lab` (http://localhost:519
 
 Tests: `go test ./...`, `bash scripts/check-layers.sh`, `cd frontend && npx tsc --noEmit`.
 
+Logs: the app and helper write `logs/app.log` and `logs/helper.log` under the state directory (`%ProgramData%\SenBoost\logs` or `%LOCALAPPDATA%\SenBoost\logs` on Windows, `~/.local/share/senboost/logs` or `/var/lib/senboost/logs` on Linux, `~/Library/Application Support/SenBoost/logs` on macOS). Set `SENBOOST_LOG_LEVEL=debug` for verbose logs and `SENBOOST_LOG_DIR` to override the folder.
+
 ## Used libraries
 
 - [Wails v3](https://v3.wails.io/) with [React](https://react.dev/) and [Vite](https://vite.dev/) — the desktop shell and UI

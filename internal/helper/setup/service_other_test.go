@@ -10,13 +10,13 @@ import (
 func TestSystemdUnitForUser(t *testing.T) {
 	unit := systemdUnit("/opt/senboost/bin/senboost-helper", "/home/alice/.local/share/senboost", "alice")
 	for _, want := range []string{
-		"[Unit]\nDescription=SenBoost privileged helper\n",
+		"[Unit]\nDescription=SenBoost privileged helper\nAfter=network.target\nStartLimitIntervalSec=0\nRequiresMountsFor=/home/alice/.local/share/senboost\n",
 		"[Service]\nType=simple\nUser=alice\n",
-		"Environment=SENBOOST_STATE_DIR=/home/alice/.local/share/senboost\n",
+		"Environment=SENBOOST_STATE_DIR=/home/alice/.local/share/senboost\nEnvironment=SENBOOST_HELPER_SERVICE=1\n",
 		"AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW\n",
 		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n",
 		"ExecStart=/opt/senboost/bin/senboost-helper serve --engine=auto\n",
-		"Restart=on-failure\nRestartSec=2\n",
+		"Restart=always\nRestartSec=2\n",
 		"[Install]\nWantedBy=multi-user.target\n",
 	} {
 		if !strings.Contains(unit, want) {
@@ -35,6 +35,9 @@ func TestSystemdUnitForRootAndQuotedPaths(t *testing.T) {
 	}
 	if !strings.Contains(unit, `Environment="SENBOOST_STATE_DIR=/home/a b/state"`) {
 		t.Errorf("state dir with spaces not quoted:\n%s", unit)
+	}
+	if !strings.Contains(unit, `RequiresMountsFor="/home/a b/state"`) {
+		t.Errorf("state dir with spaces not quoted in RequiresMountsFor:\n%s", unit)
 	}
 }
 

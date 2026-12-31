@@ -400,3 +400,32 @@ func TestServiceOnlyCommandsRequireInstalledApp(t *testing.T) {
 		t.Fatal("DisableService() without an install returned nil")
 	}
 }
+
+func TestCreateProgressFilePrivateDir(t *testing.T) {
+	path, cleanup, err := createProgressFile("setup")
+	if err != nil {
+		t.Fatalf("createProgressFile: %v", err)
+	}
+	dir := filepath.Dir(path)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat dir: %v", err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Errorf("progress dir mode = %o, want 700", dirInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat file: %v", err)
+	}
+	if fileInfo.Mode().Perm() != 0o600 {
+		t.Errorf("progress file mode = %o, want 600", fileInfo.Mode().Perm())
+	}
+	if filepath.Base(dir) == "tmp" || dir == os.TempDir() {
+		t.Errorf("progress file must live in a private subdirectory, got %s", path)
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("cleanup left dir behind: %v", err)
+	}
+}

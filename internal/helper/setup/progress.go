@@ -3,6 +3,7 @@ package setup
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"runtime"
 	"strings"
@@ -23,6 +24,44 @@ type Reporter struct {
 
 	log       *InstallerLog
 	logWarned bool
+
+	// eventLog, when set, mirrors the installer log lines into the persistent
+	// helper log (logs/helper.log) so setup sessions are visible in one place.
+	eventLog *slog.Logger
+}
+
+// SetLogger attaches the persistent logger that receives every mirrored step
+// and free-form line (nil disables the mirror).
+func (r *Reporter) SetLogger(l *slog.Logger) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.eventLog = l
+	r.mu.Unlock()
+}
+
+// logEvent writes one already-formatted installer line to the persistent
+// logger. Result/error lines are logged at ERROR, everything else at INFO.
+func (r *Reporter) logEvent(message string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	l := r.eventLog
+	r.mu.Unlock()
+	if l == nil {
+		return
+	}
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return
+	}
+	if strings.HasPrefix(msg, "result: error") || strings.Contains(msg, " error:") || strings.Contains(msg, "failed") {
+		l.Error(msg)
+		return
+	}
+	l.Info(msg)
 }
 
 // NewReporter opens (or creates) the progress file. An empty path returns a
@@ -130,24 +169,29 @@ func (r *Reporter) finish(err error, success string) {
 	}
 }
 
-// Logf appends a free-form line to the attached installer log (a no-op
-// without one). Failures are ignored: the log never drives control flow.
+// Logf appends a free-form line to the attached installer log and mirrors it
+// into the persistent helper log (a no-op without a log). Failures are
+// ignored: the log never drives control flow.
 func (r *Reporter) Logf(format string, args ...any) {
 	if r == nil {
 		return
 	}
+	message := fmt.Sprintf(format, args...)
 	r.mu.Lock()
 	log := r.log
 	r.mu.Unlock()
-	log.Info(format, args...)
+	log.Info("%s", message)
+	r.logEvent(message)
 }
 
 // mirror appends one timestamped line to the attached installer log, warning
-// on stderr at most once when writes fail.
+// on stderr at most once when writes fail, and forwards the line to the
+// persistent helper log.
 func (r *Reporter) mirror(message string) {
 	if r == nil {
 		return
 	}
+	r.logEvent(message)
 	r.mu.Lock()
 	log := r.log
 	warned := r.logWarned
